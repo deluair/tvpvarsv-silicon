@@ -7,6 +7,8 @@ ld1, st1, fmla.2d, fmls.2d, fadd.2d, fsub.2d, fmul.2d, dup.2d, faddp.
 
 from __future__ import annotations
 
+import math
+
 from .arm64_asm import SP, Arm64Asm
 from .constants import (
     KSC7_INV_V,
@@ -279,6 +281,28 @@ def _emit_neon_matrix_ops(a: Arm64Asm) -> None:
     # neon_outer_add_fast(x0=A_dxd, x1=x_d, d0=scale, x2=d): pure leaf A += scale * x * x^T
     # (Replaces call-heavy neon_outer_add!)
     a.label("neon_outer_add_fast")
+    # Paired rows of the noncentred ASIS normal equations. Reuse the
+    # measurement vector and fill complete 2x2 tiles along the diagonal.
+    for half in _SMALL:
+        a.cmp_imm(2, 2 * half)
+        a.b_cond("ne", f".outer_skip_{half}")
+        a.dup_2d_d0(0, 0)
+        for j in range(half):
+            a.ldr_q(16 + j, 1, j * 16)
+        for i in range(half):
+            a.fmul_2d(1, 16 + i, 0)
+            a.dup_2d_d0(2, 1)
+            a.dup_2d_d1(3, 1)
+            for j in range(i + 1):
+                off = (2 * i * half + j) * 16
+                a.ldr_q(4, 0, off)
+                a.ldr_q(5, 0, off + 16 * half)
+                a.fmla_2d(4, 2, 16 + j)
+                a.fmla_2d(5, 3, 16 + j)
+                a.str_q(4, 0, off)
+                a.str_q(5, 0, off + 16 * half)
+        a.ret()
+        a.label(f".outer_skip_{half}")
     a.mov(14, 0)           # row_ptr = A
     a.movz(15, 0, 0)       # i = 0
     a.label(".noaf_row")
@@ -287,8 +311,9 @@ def _emit_neon_matrix_ops(a: Arm64Asm) -> None:
     a.ldr_d_idx(4, 1, 15)
     a.fmul_d(4, 4, 0)      # alpha = scale * x[i]
     a.mov(11, 14)          # y = row_ptr
-    a.mov(12, 1)           # x = x_d
-    _emit_inline_axpy(a, 11, 12, 4, 2, subtract=False)
+    a.mov(12, 1)  # x = x_d
+    a.add_imm(10, 15, 1)  # Only lower Cholesky storage is read
+    _emit_inline_axpy(a, 11, 12, 4, 10, subtract=False)
     a.add(14, 14, 2, lsl=3)
     a.add_imm(15, 15, 1)
     a.b(".noaf_row")
@@ -297,6 +322,9 @@ def _emit_neon_matrix_ops(a: Arm64Asm) -> None:
 
     # neon_chol_d(x0=A, x1=L, x2=d) -> d0 = sum_{i=0}^{d-1} log(L[i,i])
     # Inline NEON dot products (zero inner BL calls!)
+    a.label(".invalid_pivot")
+    a.movz(0, 23, 0)
+    a.b("sys_exit")
     a.label("neon_chol_d")
     a.prologue(saved_x=(19, 20, 21, 22, 23, 24), saved_d=(8, 9))
     a.mov(19, 0)      # A
@@ -340,8 +368,8 @@ def _emit_neon_matrix_ops(a: Arm64Asm) -> None:
     a.add(9, 24, 22)            # i*d + i
     a.ldr_d_idx(1, 19, 9)       # A[i, i]
     a.fsub_d(1, 1, 0)
-    a.ldr_d_lit(2, 1e-12)
-    a.fmax_d(1, 1, 2)
+    a.fcmp_d_zero(1)
+    a.b_cond("le", ".invalid_pivot")
     a.fsqrt_d(9, 1)             # d9 = L[i, i]
     a.str_d_idx(9, 14, 22)
     a.fmov_d(0, 9)
@@ -520,10 +548,137 @@ def _emit_neon_matrix_ops(a: Arm64Asm) -> None:
     a.ret()
 
 
+# Dimensions of the three triangular equations in a trivariate VAR(1).
+_SMALL = (4, 5, 6)
+
+
+def _emit_rw_factor(a: Arm64Asm, d: int) -> None:
+    """Unroll the diagonal-innovation factor. The subblock fits in 21 FP registers."""
+    a.label(f"rw_factor_{d}")
+    block = 8 * d * d
+    regs = iter([*range(3, 8), *range(16, 32)])
+    upper = {(i, j): next(regs) for i in range(d) for j in range(i, d)}
+
+    def offset(i, j):
+        return 8 * (i * d + j)
+
+    # x0 D, x1 E, x2 Ldiag, x3 Lsub, x4 T. Initially no preceding block.
+    a.zero_v(0)
+    for reg in upper.values():
+        a.zero_v(reg)
+    a.b(f".rw_chol_{d}")
+    a.label(f".rw_next_{d}")
+    for j in range(d):
+        a.ldr_d(2, 2, offset(j, j))
+        for i in range(j + 1):
+            reg = upper[i, j]
+            if i == j:
+                a.ldr_d(reg, 1, offset(i, j))
+            else:
+                a.zero_v(reg)
+                for k in range(i, j):
+                    a.ldr_d(1, 2, offset(j, k))
+                    a.fmsub_d(reg, 1, upper[i, k], reg)
+            a.fdiv_d(reg, reg, 2)
+            a.str_d(reg, 3, offset(i, j))
+        for i in range(j + 1, d):
+            a.str_d(0, 3, offset(i, j))
+    a.add_imm(1, 1, block)
+    a.add_imm(2, 2, block)
+    a.add_imm(3, 3, block)
+    a.label(f".rw_chol_{d}")
+    # Fuse the Schur complement with the lower Cholesky. Preserve separate
+    # dot products to avoid cancellation in tightly shrunk innovations.
+    for j in range(d):
+        for i in range(j, d):
+            a.zero_v(0)
+            for k in range(i, d):
+                a.fmadd_d(0, upper[i, k], upper[j, k], 0)
+            a.ldr_d(1, 0, offset(i, j))
+            a.fsub_d(0, 1, 0)
+            if j:
+                # The current (j,i) subblock entry is now dead.
+                tmp = upper[j, i]
+                a.zero_v(tmp)
+                for k in range(j):
+                    a.ldr_d(1, 2, offset(i, k))
+                    a.ldr_d(2, 2, offset(j, k))
+                    a.fmadd_d(tmp, 1, 2, tmp)
+                a.fsub_d(0, 0, tmp)
+            if i == j:
+                a.fcmp_d_zero(0)
+                a.b_cond("le", ".invalid_pivot")
+                a.fsqrt_d(0, 0)
+            else:
+                a.ldr_d(1, 2, offset(j, j))
+                a.fdiv_d(0, 0, 1)
+            a.str_d(0, 2, offset(i, j))
+    a.zero_v(0)
+    a.add_imm(0, 0, block)
+    a.sub_imm(4, 4, 1)
+    a.cbnz(4, f".rw_next_{d}")
+    a.ret()
+
+
+def _emit_small_solve(a: Arm64Asm, d: int, reverse: bool) -> None:
+    """Solve with dense subblocks. Keep both adjacent state vectors in registers."""
+    label = f".solve_{d}_{int(reverse)}"
+    a.cmp_imm(5, d)
+    a.b_cond("ne", label + "_skip")
+    block = d * d * 8
+    if reverse:
+        a.sub_imm(6, 4, 1)
+        a.movz(7, block, 0)
+        a.madd(0, 6, 7, 0)
+        a.madd(1, 6, 7, 1)
+        a.movz(7, 8 * d, 0)
+        a.madd(2, 6, 7, 2)
+        a.madd(3, 6, 7, 3)
+    for i in range(d):
+        a.ldr_d(16 + i, 2, i * 8)
+    a.b(label + "_tri")
+    a.label(label)
+    if reverse:
+        a.sub_imm(1, 1, block)
+    for i in range(d):
+        a.ldr_d(22 + i, 2, i * 8)
+    for i in range(d):
+        for j in range(d):
+            a.ldr_d(0, 1, (i * d + j) * 8)
+            dst, src = (j, i) if reverse else (i, j)
+            a.fmsub_d(22 + dst, 0, 16 + src, 22 + dst)
+    for i in range(d):
+        a.fmov_d(16 + i, 22 + i)
+    if not reverse:
+        a.add_imm(1, 1, block)
+    a.label(label + "_tri")
+    for i in reversed(range(d)) if reverse else range(d):
+        a.ldr_d(0, 0, (i * d + i) * 8)
+        a.fdiv_d(16 + i, 16 + i, 0)
+        a.str_d(16 + i, 3, i * 8)
+        for j in range(i) if reverse else range(i + 1, d):
+            a.ldr_d(1, 0, (i * d + j if reverse else j * d + i) * 8)
+            a.fmsub_d(16 + j, 1, 16 + i, 16 + j)
+    move = a.sub_imm if reverse else a.add_imm
+    move(0, 0, block)
+    move(2, 2, 8 * d)
+    move(3, 3, 8 * d)
+    a.sub_imm(4, 4, 1)
+    a.cbnz(4, label)
+    a.ret()
+    a.label(label + "_skip")
+
+
 def _emit_band_precision_sampler(a: Arm64Asm) -> None:
     """O(T d^3) Chan-Jeliazkov (2009) / Chan-Eisenstat (2018) block-tridiagonal precision sampler."""
 
     # band_precision_factor(x0=D, x1=E, x2=Ldiag, x3=Lsub, x4=T, x5=d, x6=tmp_dd) -> d0=log_det_K
+    for d in _SMALL:
+        _emit_rw_factor(a, d)
+    a.label("rw_factor")
+    for d in _SMALL:
+        a.cmp_imm(5, d)
+        a.b_cond("eq", f"rw_factor_{d}")
     a.label("band_precision_factor")
     a.prologue(saved_x=(19, 20, 21, 22, 23, 24, 25, 26, 27), saved_d=(8,))
     a.mov(19, 0)    # D
@@ -586,6 +741,8 @@ def _emit_band_precision_sampler(a: Arm64Asm) -> None:
     # band_forward_solve(x0=Ldiag, x1=Lsub, x2=b, x3=v, x4=T, x5=d)
     # Solves L * v = b
     a.label("band_forward_solve")
+    for d in _SMALL:
+        _emit_small_solve(a, d, reverse=False)
     a.prologue(saved_x=(19, 20, 21, 22, 23, 24, 25, 26, 27))
     a.mov(19, 0)   # Ldiag
     a.mov(20, 1)   # Lsub
@@ -644,6 +801,8 @@ def _emit_band_precision_sampler(a: Arm64Asm) -> None:
     # band_backward_solve(x0=Ldiag, x1=Lsub, x2=w, x3=x_out, x4=T, x5=d)
     # Solves L^T * x_out = w  (safe if x_out == w)
     a.label("band_backward_solve")
+    for d in _SMALL:
+        _emit_small_solve(a, d, reverse=True)
     a.prologue(saved_x=(19, 20, 21, 22, 23, 24, 25, 26, 27))
     a.mov(19, 0)   # Ldiag
     a.mov(20, 1)   # Lsub
@@ -704,6 +863,75 @@ def _emit_band_precision_sampler(a: Arm64Asm) -> None:
     a.epilogue(saved_x=(19, 20, 21, 22, 23, 24, 25, 26, 27))
 
 
+def _emit_omori_indicator(a: Arm64Asm) -> None:
+    """Sample one indicator in registers. Five independent FP64 pairs share constants."""
+
+    def broadcast(reg, x):
+        a.ldr_d_lit(reg, x)
+        a.dup_2d_d0(reg, reg)
+
+    pairs = range(5)
+    a.dup_2d_d0(10, 10)
+    broadcast(6, -0.5)
+    for i in pairs:
+        a.ldr_q(5, 26, 16 * i)
+        a.fsub_2d(5, 10, 5)
+        a.fmul_2d(5, 5, 5)
+        a.ldr_q(7, 27, 16 * i)
+        a.fmul_2d(5, 5, 7)
+        a.ldr_q(i, 12, 16 * i)
+        a.fmla_2d(i, 5, 6)
+    a.fmax_2d(5, 0, 1)
+    a.fmax_2d(6, 2, 3)
+    a.fmax_2d(5, 5, 4)
+    a.fmax_2d(5, 5, 6)
+    a.fmaxp_d(5, 5)
+    a.dup_2d_d0(5, 5)
+
+    # exp(x) = 2^k exp(r). Adding 1.5*2^52 rounds to integral k and
+    # leaves its low bits ready for a binary64 exponent adjustment.
+    broadcast(6, -708.0)
+    broadcast(7, 1.0 / math.log(2))
+    broadcast(9, 1.5 * 2**52)
+    broadcast(10, 6.93147180369123816490e-01)
+    broadcast(11, 1.90821492927058770002e-10)
+    for i in pairs:
+        a.fsub_2d(i, i, 5)
+        a.fmax_2d(i, i, 6)
+        a.dup_2d_d0(16 + i, 9)
+        a.fmla_2d(16 + i, i, 7)
+        a.fsub_2d(21 + i, 16 + i, 9)
+        a.shl_2d(16 + i, 16 + i, 52)
+        a.fmls_2d(i, 21 + i, 10)
+        a.fmls_2d(i, 21 + i, 11)
+
+    src, dst = 21, 26
+    for degree in range(12, -1, -1):
+        a.ldr_d_lit(5, 1.0 / math.factorial(degree))
+        for i in pairs:
+            a.dup_2d_d0(dst + i, 5)
+            if degree < 12:
+                a.fmla_2d(dst + i, src + i, i)
+        src, dst = dst, src
+    for i in pairs:
+        a.add_2d(i, src + i, 16 + i)
+    for i in pairs:
+        a.dup_2d_d1(17 + 2 * i, i)
+    a.fmov_d(16, 0)
+    for i in range(1, 10):
+        a.fadd_d(16 + i, 15 + i, 16 + i if i % 2 else i // 2)
+    a.fmov_d(5, 16)
+    a.mov(0, 22)
+    a.bl("rng_uniform")  # uniform conversion uses d16, preserve first cutoff in d5
+    a.fmul_d(0, 0, 25)
+    for i in range(9):
+        a.movz(10, i, 0)
+        a.fcmp_d(0, 5 if i == 0 else 16 + i)
+        a.b_cond("le", ".sv_k_chosen")
+    a.movz(10, 9, 0)
+    a.b(".sv_k_chosen")
+
+
 def _emit_sv_kernels(a: Arm64Asm) -> None:
     """Emit band_draw_from_v, O(T) scalar tridiagonal precision sampler, and Omori10/KSC7 SV Gibbs step."""
     a.label("band_draw_from_v")
@@ -716,23 +944,11 @@ def _emit_sv_kernels(a: Arm64Asm) -> None:
     a.mov(24, 5)   # d
     a.mov(25, 6)   # rng_ptr
     a.mul(26, 23, 24)  # N = T * d
-    a.movz(27, 0, 0)   # i = 0
-    a.label(".bdfv_z")
-    a.cmp(27, 26)
-    a.b_cond("ge", ".bdfv_add")
     a.mov(0, 25)
-    a.bl("rng_normal")
-    a.str_d_idx(0, 22, 27)
-    a.add_imm(27, 27, 1)
-    a.b(".bdfv_z")
-
-    a.label(".bdfv_add")
-    # x_out = v + x_out (real NEON fadd.2d!)
-    a.mov(0, 22)
     a.mov(1, 21)
     a.mov(2, 22)
     a.mov(3, 26)
-    a.bl("neon_vec_add")
+    a.bl("rng_perturb")
 
     # Backward solve L^T * x_out = x_out
     a.mov(0, 19)
@@ -769,6 +985,8 @@ def _emit_sv_kernels(a: Arm64Asm) -> None:
     a.ldr_d(2, 21, 0)
     a.fdiv_d(2, 2, 0)
     a.str_d(2, 27, 0)
+    a.fmov_d(1, 0)
+    a.fmov_d(4, 2)
 
     a.movz(9, 1, 0)
     a.label(".svtri_fwd")
@@ -777,7 +995,6 @@ def _emit_sv_kernels(a: Arm64Asm) -> None:
     a.sub_imm(10, 9, 1)
     # e = E[t-1] / l_diag[t-1]
     a.ldr_d_idx(0, 20, 10)    # E[t-1]
-    a.ldr_d_idx(1, 25, 10)    # l_diag[t-1]
     a.fdiv_d(0, 0, 1)
     a.str_d_idx(0, 26, 10)    # l_sub[t-1]
     # l_diag[t] = sqrt(max(D[t] - e^2, 1e-12))
@@ -789,31 +1006,20 @@ def _emit_sv_kernels(a: Arm64Asm) -> None:
     a.str_d_idx(2, 25, 9)
     # v[t] = (b[t] - e * v[t-1]) / l_diag[t]
     a.ldr_d_idx(3, 21, 9)     # b[t]
-    a.ldr_d_idx(4, 27, 10)    # v[t-1]
     a.fmsub_d(3, 0, 4, 3)
     a.fdiv_d(3, 3, 2)
     a.str_d_idx(3, 27, 9)
+    a.fmov_d(1, 2)
+    a.fmov_d(4, 3)
     a.add_imm(9, 9, 1)
     a.b(".svtri_fwd")
 
-    # Draw z[0..T-1] ~ N(0, 1) into h_out, then h_out = v + z via NEON fadd.2d
     a.label(".svtri_z")
-    a.movz(19, 0, 0)  # reuse x19 as loop index (D no longer needed!)
-    a.label(".svtri_zloop")
-    a.cmp(19, 23)
-    a.b_cond("ge", ".svtri_add")
     a.mov(0, 24)
-    a.bl("rng_normal")
-    a.str_d_idx(0, 22, 19)
-    a.add_imm(19, 19, 1)
-    a.b(".svtri_zloop")
-
-    a.label(".svtri_add")
-    a.mov(0, 22)
     a.mov(1, 27)
     a.mov(2, 22)
     a.mov(3, 23)
-    a.bl("neon_vec_add")
+    a.bl("rng_perturb")
 
     # Backward solve L^T * h = w
     # t = T-1: h[T-1] = w[T-1] / l_diag[T-1]
@@ -906,19 +1112,25 @@ def _emit_sv_kernels(a: Arm64Asm) -> None:
     a.cmp(9, 21)
     a.b_cond("ge", ".sv_draw_h")
 
-    # y*_t = log(u[t]^2 + offset)
+    # x7 selects cached log squares for fixed-residual smoothing.
     a.ldr_d_idx(0, 19, 9)
+    a.cbnz(7, ".sv_cached")
     a.fmul_d(0, 0, 0)
     a.ldr_d(1, 23, 48)         # offset
     a.fadd_d(0, 0, 1)
     a.bl("fn_log")
+    a.label(".sv_cached")
     a.fmov_d(8, 0)             # d8 = y*_t
     a.ldr_x(9, SP, 88)
     a.ldr_d_idx(9, 20, 9)      # d9 = h[t]
     a.fsub_d(10, 8, 9)         # d10 = y*_t - h[t]
 
     # Evaluate log weights for k = 0..K-1, track max in d11
-    a.ldr_x(12, SP, 96)        # log_c_ptr
+    a.ldr_x(12, SP, 96)  # log_c_ptr
+    a.cmp_imm(25, 10)
+    a.b_cond("ne", ".sv_ksc_scalar")
+    _emit_omori_indicator(a)
+    a.label(".sv_ksc_scalar")
     a.ldr_d_lit(11, -1e300)    # max_lw
     a.movz(10, 0, 0)           # k = 0
     a.label(".sv_k_lw")
@@ -940,20 +1152,16 @@ def _emit_sv_kernels(a: Arm64Asm) -> None:
     # Exponentiate shifted log weights and accumulate sum in d9
     a.label(".sv_k_exp")
     a.ldr_d_lit(9, 0.0)        # sum_w
-    a.movz(10, 0, 0)
-    a.str_x(10, SP, 80)        # k at [SP+80]
+    a.movz(13, 0, 0)
     a.label(".sv_k_exp_loop")
-    a.ldr_x(10, SP, 80)
-    a.cmp(10, 25)
+    a.cmp(13, 25)
     a.b_cond("ge", ".sv_k_sample")
-    a.ldr_d_idx(0, SP, 10)
+    a.ldr_d_idx(0, SP, 13)
     a.fsub_d(0, 0, 11)
     a.bl("fn_exp")
-    a.ldr_x(10, SP, 80)
     a.fadd_d(9, 9, 0)
-    a.str_d_idx(9, SP, 10)     # store cumulative weight CDF[k] in SP[k]!
-    a.add_imm(10, 10, 1)
-    a.str_x(10, SP, 80)
+    a.str_d_idx(9, SP, 13)  # store cumulative weight CDF[k] in SP[k]!
+    a.add_imm(13, 13, 1)
     a.b(".sv_k_exp_loop")
 
     # Sample s_t from CDF

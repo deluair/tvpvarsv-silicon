@@ -30,7 +30,22 @@ def is_apple_silicon() -> bool:
 def ensure_binary(binary_path: str | Path | None = None, rebuild: bool = False) -> Path:
     """Ensure the standalone ARM64+NEON Mach-O executable exists and is codesigned."""
     path = Path(binary_path) if binary_path is not None else DEFAULT_BINARY_PATH
-    if rebuild or not path.exists():
+    stale = (
+        binary_path is None
+        and path.exists()
+        and any(
+            (Path(__file__).parent / name).stat().st_mtime_ns > path.stat().st_mtime_ns
+            for name in (
+                "arm64_asm.py",
+                "kernel_emitter.py",
+                "kernel_math.py",
+                "kernel_linalg.py",
+                "constants.py",
+                "macho.py",
+            )
+        )
+    )
+    if rebuild or stale or not path.exists():
         build_macho_binary(path, sign=is_apple_silicon())
     return path
 
@@ -41,7 +56,7 @@ def inspect_macho(binary_path: str | Path | None = None) -> dict[str, Any]:
     otool_h = subprocess.check_output(["otool", "-hv", str(path)], text=True)
     otool_l = subprocess.check_output(["otool", "-L", str(path)], text=True)
     dis = subprocess.check_output(["otool", "-tv", str(path)], text=True)
-    cs = subprocess.run(["codesign", "-dv", str(path)], check=False, capture_output=True, text=True)
+    cs = subprocess.run(["codesign", "--verify", "--strict", str(path)], check=False, capture_output=True, text=True)
 
     neon_counts: dict[str, int] = {}
     for mnem in ("fmla.2d", "fmls.2d", "fadd.2d", "fmul.2d", "ld1", "st1", "dup.2d", "faddp"):
@@ -67,11 +82,23 @@ def inspect_macho(binary_path: str | Path | None = None) -> dict[str, Any]:
 def _invoke_kernel(payload: bytes, binary_path: str | Path | None = None) -> bytes:
     path = ensure_binary(binary_path)
     proc = subprocess.run([str(path)], check=False, input=payload, capture_output=True)
+    if proc.returncode == 23:
+        raise np.linalg.LinAlgError("Nonpositive Cholesky pivot in precision matrix")
     if proc.returncode != 0:
         raise RuntimeError(
             f"ARM64+NEON kernel exited with code {proc.returncode}: {proc.stderr.decode(errors='replace')}"
         )
     return proc.stdout
+
+
+def _result(payload, binary_path, count):
+    buf = _invoke_kernel(payload, binary_path)
+    if len(buf) != 8 * count:
+        raise RuntimeError(f"Expected {8 * count} output bytes, received {len(buf)}")
+    out = np.frombuffer(buf, dtype="<f8")
+    if not np.isfinite(out).all():
+        raise FloatingPointError("Nonfinite kernel result")
+    return out
 
 
 def run_math_selftest_native(
@@ -95,7 +122,7 @@ def run_math_selftest_native(
         + l_arr.tobytes()
         + struct.pack("<ddddd", gamma_shape, gamma_rate, gig_p, gig_a, gig_b)
     )
-    out = np.frombuffer(_invoke_kernel(payload, binary_path), dtype=np.float64)
+    out = _result(payload,binary_path,len(e_arr)+len(l_arr)+4*n_rng)
     n_e, n_l = len(e_arr), len(l_arr)
     off = 0
     exp_out = out[off : off + n_e].copy(); off += n_e
@@ -127,6 +154,17 @@ def run_band_precision_native(
     E_c = np.ascontiguousarray(E, dtype=np.float64)
     b_c = np.ascontiguousarray(b, dtype=np.float64)
     T, d, _ = D_c.shape
+    if (
+        T < 1
+        or d < 1
+        or D_c.shape != (T, d, d)
+        or E_c.shape != (T - 1, d, d)
+        or b_c.shape != (T, d)
+        or n_samples < 0
+        or not all(np.isfinite(x).all() for x in (D_c, E_c, b_c))
+        or not np.allclose(D_c, D_c.transpose(0, 2, 1), rtol=1e-12, atol=1e-14)
+    ):
+        raise ValueError("Invalid precision blocks, symmetry or RHS")
     payload = (
         struct.pack("<IIII", PROTOCOL_MAGIC, PROTOCOL_VERSION, OP_BAND_PRECISION_SAMPLE, 0)
         + struct.pack("<QQQQ", T, d, n_samples, seed)
@@ -134,7 +172,7 @@ def run_band_precision_native(
         + E_c.tobytes()
         + b_c.tobytes()
     )
-    out = np.frombuffer(_invoke_kernel(payload, binary_path), dtype=np.float64)
+    out = _result(payload,binary_path,1+T*d*(1+n_samples))
     log_det_K = float(out[0])
     Td = T * d
     mean = out[1 : 1 + Td].reshape(T, d).copy()
@@ -157,6 +195,17 @@ def run_sv_omori_native(
 ) -> dict[str, np.ndarray]:
     """Run O(T) Omori (10-comp) or KSC (7-comp) SV smoother on the ARM64+NEON kernel."""
     u_c = np.ascontiguousarray(u, dtype=np.float64)
+    if (
+        u_c.ndim != 1
+        or not u_c.size
+        or not np.isfinite(u_c).all()
+        or mix_type not in (0, 1)
+        or n_draws < 1
+        or burn < 0
+        or not np.isfinite([mu_h0, V_h0, a_eta, b_eta, offset]).all()
+        or min(V_h0, a_eta, b_eta, offset) <= 0
+    ):
+        raise ValueError("Invalid SV observations or sampling parameters")
     T = len(u_c)
     payload = (
         struct.pack("<IIII", PROTOCOL_MAGIC, PROTOCOL_VERSION, OP_SV_OMORI_SMOOTH, 0)
@@ -164,7 +213,7 @@ def run_sv_omori_native(
         + struct.pack("<ddddd", mu_h0, V_h0, a_eta, b_eta, offset)
         + u_c.tobytes()
     )
-    out = np.frombuffer(_invoke_kernel(payload, binary_path), dtype=np.float64)
+    out = _result(payload,binary_path,2*T+3*n_draws)
     off = 0
     h_mean = out[off : off + T].copy(); off += T
     h_var = out[off : off + T].copy(); off += T
@@ -200,11 +249,29 @@ def run_tvpvar_fit_native(
     Y_c = np.ascontiguousarray(Y_obs, dtype=np.float64)
     X_c = np.ascontiguousarray(X_lags, dtype=np.float64)
     mu0_c = np.ascontiguousarray(mu0_flat, dtype=np.float64)
-    dates_c = np.ascontiguousarray(irf_dates, dtype=np.uint64)
+    dates_c = np.asarray(irf_dates)
+    if dates_c.ndim != 1 or (
+        dates_c.size
+        and (dates_c.dtype.kind not in "iu" or (dates_c < 0).any() or (dates_c >= len(Y_c)).any())
+    ):
+        raise ValueError("Invalid IRF date indices")
+    dates_c = np.ascontiguousarray(dates_c, dtype=np.uint64)
     T_eff, M = Y_c.shape
     k0 = 1 + M * p
     D_tot = M * k0 + (M * (M - 1)) // 2
     n_irf = len(dates_c)
+    if (
+        min(T_eff, M, p, n_draws, thin) < 1
+        or min(burn, irf_horizon) < 0
+        or shrinkage_code not in range(4)
+        or sv_mix_code not in range(2)
+        or X_c.shape != (T_eff, k0)
+        or mu0_c.shape != (D_tot,)
+        or len(hyper) != 16
+        or not all(np.isfinite(x).all() for x in (Y_c, X_c, mu0_c, hyper))
+        or any(v <= 0 for i, v in enumerate(hyper) if i != 13)
+    ):
+        raise ValueError("Invalid fit dimensions, data or hyperparameters")
 
     payload = (
         struct.pack("<IIII", PROTOCOL_MAGIC, PROTOCOL_VERSION, OP_TVPVAR_FIT, 0)
@@ -219,7 +286,16 @@ def run_tvpvar_fit_native(
         + X_c.tobytes()
         + mu0_c.tobytes()
     )
-    out = np.frombuffer(_invoke_kernel(payload, binary_path), dtype=np.float64)
+    out = _result(
+        payload,
+        binary_path,
+        2 * T_eff * D_tot
+        + (3 + n_draws) * D_tot
+        + 2 * M * T_eff
+        + n_draws * (M + 1)
+        + 3 * T_eff
+        + n_draws * n_irf * (irf_horizon + 1) * M * M,
+    )
 
     off = 0
     n_th = T_eff * D_tot

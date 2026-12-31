@@ -26,3 +26,6 @@ benchmarks/reference_c
 *.dylib
 *.so
 .DS_Store
+
+*.log
+*.dta

@@ -1,274 +1,690 @@
 {
-  "generated_at_utc": "2026-12-31T02:22:02+00:00",
+  "generated_at_utc": "2026-12-31T03:58:10+00:00",
   "host": {
-    "cpu": "Apple M4",
+    "cpu": "Apple M5 Max",
+    "physical_cores": 18,
+    "memory_bytes": 38654705664,
     "arch": "arm64",
-    "os": "macOS 26.7.5",
-    "kernel": "25.6.0",
-    "python": "3.11.15",
-    "numpy": "2.4.2",
-    "scipy": "1.17.1",
-    "clang": "Apple clang version 21.0.0 (clang-2100.3.34.2)"
+    "macos": "27.3.1",
+    "darwin": "27.3.0"
   },
+  "versions": {
+    "python": "3.12.14",
+    "numpy": "2.6.0",
+    "scipy": "1.18.1",
+    "clang": "Apple clang version 21.0.0 (clang-2100.3.34.2)",
+    "Rscript": null
+  },
+  "clang_flags": [
+    "-O3",
+    "-mcpu=native",
+    "-Wall",
+    "-Wextra"
+  ],
   "macho_binary": {
-    "path": "/private/tmp/swarm-wt/fleet-wave14/tvpvarsv-silicon/build/tvpvarsv-silicon-arm64",
-    "size_bytes": 51104,
+    "path": "build/tvpvarsv-silicon-arm64",
+    "size_bytes": 33120,
     "arch_arm64": true,
     "codesign_valid": true,
     "dylibs": [
       "/usr/lib/libSystem.B.dylib"
     ],
     "neon_instructions": {
-      "fmla.2d": 21,
-      "fmls.2d": 3,
+      "fmla.2d": 183,
+      "fmls.2d": 13,
       "fadd.2d": 7,
-      "fmul.2d": 1,
+      "fmul.2d": 26,
       "ld1": 53,
       "st1": 10,
-      "dup.2d": 6,
+      "dup.2d": 122,
       "faddp": 7
     },
     "illegal_instruction_count": 0
   },
+  "binary_sha256": {
+    "arm64": "741e7f698aab58a9835e0855c64f45d2fcb852106620fae65c839dbcf098d025",
+    "clang": "a4a8f7e864a31989ce0a53560af71e57525367b030d0dfb7219a391c7f300a2f"
+  },
   "runs_per_benchmark": 7,
+  "warmups": 1,
+  "seed": 42,
+  "input_sha256": {
+    "fred_kpsw1991.csv": "c8672e4f09dff6d7cad5963dc7555976bb3a153e77da2563168f58dfe38b9339",
+    "ff49_daily_2000_2026.csv.gz": "4b5dd7b4c462be3d6f3131b9f1a3b4563fd28957fe627153d5fbd0730b926d33"
+  },
+  "series": [
+    "GDPC1",
+    "PCECC96",
+    "GPDIC1"
+  ],
+  "transform": "100 * diff(log(level)), then standardize by population SD for macro kernels",
   "benchmarks": [
     {
-      "name": "band_precision_sampler",
-      "description": "O(T d^3) Chan-Eisenstat band-Cholesky precision sampler (T=200, d=10, 500 draws)",
-      "arm64_neon_ms": 27.592,
-      "clang_o3_ms": 20.249,
-      "scipy_ms": 1303.034,
-      "speedup_vs_scipy": 47.23,
-      "speedup_vs_clang_o3": 0.73,
-      "arm64_runs_ms": [
-        28.023,
-        27.877,
-        27.592,
-        27.595,
-        27.496,
-        27.343,
-        27.166
-      ],
-      "clang_runs_ms": [
-        20.677,
-        20.458,
-        20.262,
-        20.249,
-        20.103,
-        20.171,
-        20.126
-      ],
-      "scipy_runs_ms": [
-        1303.034,
-        1299.159,
-        1305.277,
-        1307.933,
-        1295.724,
-        1300.802,
-        1304.316
-      ],
-      "max_abs_diff_arm_vs_clang": 3.3584246494910985e-14,
-      "max_abs_diff_arm_vs_scipy": 1.2101430968414206e-14,
-      "checksum_arm64": "a040bbd6cbafed17",
-      "checksum_clang": "a040bbd6cbafed17",
-      "checksum_scipy": "a040bbd6cbafed17"
+      "name": "GDP precision",
+      "T": 317,
+      "d": 4,
+      "paths": 256,
+      "output_doubles": 325877,
+      "sha256_float64_le": {
+        "arm64": "7cbdb3d244ea39d781fa341c47f4d4d5f0d5a93b7262d6dfc0c8df7bac957770",
+        "clang": "7410256888b43d5d75cc202cfdb183b71baddff2c893bfdb32e4904a1926e867",
+        "scipy": "8339221b2a25353f22461f7f38c219a69a0be594156c121bf5636e9bf7d3f9dd"
+      },
+      "max_abs_error": {
+        "clang": 4.218847493575595e-15,
+        "scipy": 5.4569682106375694e-12
+      },
+      "within_1e_10": true,
+      "times_ms": {
+        "arm64": [
+          8.886458,
+          8.8655,
+          8.954375,
+          9.641791,
+          7.95975,
+          7.567625,
+          7.663583
+        ],
+        "clang": [
+          9.442,
+          9.571584,
+          9.893792,
+          11.088709,
+          8.381375,
+          7.695416,
+          9.116583
+        ],
+        "scipy": [
+          217.509209,
+          216.416833,
+          210.51525,
+          202.039833,
+          198.280459,
+          198.781167,
+          196.906542
+        ]
+      },
+      "median_ms": {
+        "arm64": 8.8655,
+        "clang": 9.442,
+        "scipy": 202.039833
+      },
+      "speedup": {
+        "clang": 1.0650273532231684,
+        "scipy": 22.78944594213524
+      }
     },
     {
-      "name": "sv_omori10_smoother",
-      "description": "O(T) Omori 10-component auxiliary-mixture SV smoother (T=300, 500 draws + 200 burn)",
-      "arm64_neon_ms": 20.313,
-      "clang_o3_ms": 16.889,
-      "scipy_ms": 871.598,
-      "speedup_vs_scipy": 42.91,
-      "speedup_vs_clang_o3": 0.83,
-      "arm64_runs_ms": [
-        20.521,
-        20.313,
-        20.359,
-        20.351,
-        20.308,
-        20.232,
-        20.155
+      "name": "ig",
+      "T": 317,
+      "M": 3,
+      "lags": 1,
+      "draws": 100,
+      "burn": 50,
+      "irf_dates": [
+        0,
+        158,
+        316
       ],
-      "clang_runs_ms": [
-        16.948,
-        16.833,
-        16.895,
-        16.825,
-        16.811,
-        16.909,
-        16.889
-      ],
-      "scipy_runs_ms": [
-        871.101,
-        871.598,
-        873.933,
-        877.938,
-        874.789,
-        868.902,
-        871.066
-      ],
-      "max_abs_diff_arm_vs_clang": 1.9895196601282805e-12,
-      "max_abs_diff_arm_vs_scipy": 1.7053025658242404e-12,
-      "checksum_arm64": "7c70253c3700a258",
-      "checksum_clang": "7c70253c3700a258",
-      "checksum_scipy": "7c70253c3700a258"
+      "irf_horizon": 8,
+      "output_doubles": 38608,
+      "sha256_float64_le": {
+        "arm64": "398a6a4740089a8ffc55631b38c9d0bc8a377eedfa490e9d65f90b5f00f00077",
+        "clang": "3bb8e8771438dedbfb811a53c513a6bc057d2074096fbb9971def2f644195319",
+        "scipy": "2b137cbff39b8fc8a34cf1366836c037adcfe82115bcf85c14d50d361bfa053d"
+      },
+      "max_abs_error": {
+        "clang": 1.7053025658242404e-12,
+        "scipy": 1.8189894035458565e-12
+      },
+      "within_1e_10": true,
+      "times_ms": {
+        "arm64": [
+          37.891209,
+          37.570959,
+          37.411083,
+          37.954125,
+          36.032083,
+          36.325042,
+          37.582792
+        ],
+        "clang": [
+          40.523583,
+          39.062,
+          39.9815,
+          40.275791,
+          38.345042,
+          38.797125,
+          39.506083
+        ],
+        "scipy": [
+          762.403791,
+          772.286208,
+          766.033041,
+          764.372041,
+          763.445292,
+          773.829959,
+          756.461833
+        ]
+      },
+      "median_ms": {
+        "arm64": 37.570959,
+        "clang": 39.506083,
+        "scipy": 764.372041
+      },
+      "speedup": {
+        "clang": 1.0515058452460582,
+        "scipy": 20.34475726318298
+      }
     },
     {
-      "name": "tvpvarsv_horseshoe",
-      "description": "Full TVP-VAR(2)-SV Gibbs + ASIS (horseshoe) + Omori10 + IRFs (T=100, M=3, 60 draws + 40 burn)",
-      "arm64_neon_ms": 43.766,
-      "clang_o3_ms": 21.942,
-      "scipy_ms": 1982.366,
-      "speedup_vs_scipy": 45.3,
-      "speedup_vs_clang_o3": 0.5,
-      "arm64_runs_ms": [
-        43.935,
-        43.766,
-        43.765,
-        43.739,
-        43.855,
-        43.744,
-        43.838
+      "name": "horseshoe",
+      "T": 317,
+      "M": 3,
+      "lags": 1,
+      "draws": 4,
+      "burn": 0,
+      "irf_dates": [
+        0,
+        158,
+        316
       ],
-      "clang_runs_ms": [
-        21.847,
-        21.995,
-        21.675,
-        21.868,
-        21.961,
-        21.942,
-        21.961
-      ],
-      "scipy_runs_ms": [
-        1987.01,
-        1979.292,
-        1981.123,
-        1982.366,
-        1976.504,
-        1985.096,
-        1983.276
-      ],
-      "max_abs_diff_arm_vs_clang": 6.154007792247285e-08,
-      "max_abs_diff_arm_vs_scipy": 6.700855692542973e-08,
-      "checksum_arm64": "28323d7b71e92e9b",
-      "checksum_clang": "63233f03cb93f9f1",
-      "checksum_scipy": "02feb150924a615b"
+      "irf_horizon": 8,
+      "output_doubles": 13456,
+      "sha256_float64_le": {
+        "arm64": "ca1cd45bcb57a3f17df0e9cd44db79fd60030ad012f13f9a7da2e22f1658f61b",
+        "clang": "366710a5fad2347f96573aaf9b6f64c9281a2f8901e4143e5ecbe452ee0fba83",
+        "scipy": "24fc23305d9906de0083f011b16dca62ecfdce697bc72d87436bcff2969d3c0f"
+      },
+      "max_abs_error": {
+        "clang": 5.877609510207549e-11,
+        "scipy": 2.9103830456733704e-11
+      },
+      "within_1e_10": true,
+      "times_ms": {
+        "arm64": [
+          3.561459,
+          3.649834,
+          3.232792,
+          3.6215,
+          3.610083,
+          3.119292,
+          3.262833
+        ],
+        "clang": [
+          4.134917,
+          3.876292,
+          3.784833,
+          3.656542,
+          3.861,
+          3.563291,
+          3.591292
+        ],
+        "scipy": [
+          22.379666,
+          22.350792,
+          22.1425,
+          21.924667,
+          22.325875,
+          22.108292,
+          23.008375
+        ]
+      },
+      "median_ms": {
+        "arm64": 3.561459,
+        "clang": 3.784833,
+        "scipy": 22.325875
+      },
+      "speedup": {
+        "clang": 1.0627198010702916,
+        "scipy": 6.268744073706871
+      }
     },
     {
-      "name": "tvpvarsv_triple_gamma",
-      "description": "Full TVP-VAR(2)-SV Gibbs + ASIS (triple_gamma) + Omori10 + IRFs (T=100, M=3, 60 draws + 40 burn)",
-      "arm64_neon_ms": 44.154,
-      "clang_o3_ms": 22.273,
-      "scipy_ms": 1983.543,
-      "speedup_vs_scipy": 44.92,
-      "speedup_vs_clang_o3": 0.5,
-      "arm64_runs_ms": [
-        44.361,
-        44.206,
-        44.178,
-        44.093,
-        44.154,
-        44.006,
-        44.017
+      "name": "triple_gamma",
+      "T": 317,
+      "M": 3,
+      "lags": 1,
+      "draws": 4,
+      "burn": 0,
+      "irf_dates": [
+        0,
+        158,
+        316
       ],
-      "clang_runs_ms": [
-        22.304,
-        22.027,
-        22.273,
-        22.189,
-        22.362,
-        22.0,
-        22.348
-      ],
-      "scipy_runs_ms": [
-        2018.367,
-        1983.543,
-        1979.19,
-        1986.486,
-        1977.427,
-        1986.972,
-        1983.412
-      ],
-      "max_abs_diff_arm_vs_clang": 0.0008152276641339995,
-      "max_abs_diff_arm_vs_scipy": 0.00020659762049035635,
-      "checksum_arm64": "ff120cf8b6e7a206",
-      "checksum_clang": "dfa718d7ec9a9cbd",
-      "checksum_scipy": "0162b9616a553723"
+      "irf_horizon": 8,
+      "output_doubles": 13456,
+      "sha256_float64_le": {
+        "arm64": "79e653576d54eae6cf7dc237ef0c36ffc3d7df3478e4aea9e70db16f86a2fd46",
+        "clang": "faccb9e4017907c80a66f08100d1f6b2f7b6b895b49185cb54208ced8a62ab35",
+        "scipy": "b870bea8d36a43813d10bdb6a64703b852a8b0758139d3e16495a23d8c543f63"
+      },
+      "max_abs_error": {
+        "clang": 5.115907697472721e-12,
+        "scipy": 4.092726157978177e-12
+      },
+      "within_1e_10": true,
+      "times_ms": {
+        "arm64": [
+          3.506584,
+          3.3995,
+          3.468417,
+          3.429792,
+          3.552417,
+          3.606083,
+          3.517083
+        ],
+        "clang": [
+          4.072583,
+          3.491,
+          3.613459,
+          3.505458,
+          3.378083,
+          3.553417,
+          3.576791
+        ],
+        "scipy": [
+          21.818,
+          21.714125,
+          21.432,
+          21.446,
+          21.506792,
+          22.290875,
+          21.670041
+        ]
+      },
+      "median_ms": {
+        "arm64": 3.506584,
+        "clang": 3.553417,
+        "scipy": 21.670041
+      },
+      "speedup": {
+        "clang": 1.0133557331009324,
+        "scipy": 6.179815170547747
+      }
     },
     {
-      "name": "tvpvarsv_ssvs",
-      "description": "Full TVP-VAR(2)-SV Gibbs + ASIS (ssvs) + Omori10 + IRFs (T=100, M=3, 60 draws + 40 burn)",
-      "arm64_neon_ms": 43.765,
-      "clang_o3_ms": 21.921,
-      "scipy_ms": 1966.666,
-      "speedup_vs_scipy": 44.94,
-      "speedup_vs_clang_o3": 0.5,
-      "arm64_runs_ms": [
-        43.83,
-        43.765,
-        43.937,
-        43.811,
-        43.736,
-        43.609,
-        43.599
+      "name": "ssvs",
+      "T": 317,
+      "M": 3,
+      "lags": 1,
+      "draws": 4,
+      "burn": 0,
+      "irf_dates": [
+        0,
+        158,
+        316
       ],
-      "clang_runs_ms": [
-        22.163,
-        21.908,
-        21.937,
-        21.914,
-        22.029,
-        21.838,
-        21.921
-      ],
-      "scipy_runs_ms": [
-        1970.599,
-        1968.202,
-        1966.666,
-        1966.043,
-        1964.38,
-        1964.386,
-        1967.898
-      ],
-      "max_abs_diff_arm_vs_clang": 1.9651906768558547e-09,
-      "max_abs_diff_arm_vs_scipy": 7.990479389263783e-10,
-      "checksum_arm64": "8e243ae19b4569ab",
-      "checksum_clang": "dbd38aad88fd3c83",
-      "checksum_scipy": "62cc698072fbc7ee"
+      "irf_horizon": 8,
+      "output_doubles": 13456,
+      "sha256_float64_le": {
+        "arm64": "5ef11913a0af3e5e4e9b1e02516ff937903ce4716dcd65d208a8d57c45a90f1a",
+        "clang": "ceb4dcd57ffba543dc34602e79ca916aaa384f22665d417b52a18f09b22b45e0",
+        "scipy": "cb8efdedbfe187a850c49dbc2cf5c579487fa8e5e296f04742a3544178e9aff5"
+      },
+      "max_abs_error": {
+        "clang": 2.3874235921539366e-12,
+        "scipy": 6.0254023992456496e-12
+      },
+      "within_1e_10": true,
+      "times_ms": {
+        "arm64": [
+          3.796417,
+          4.178542,
+          3.676417,
+          3.746625,
+          4.274167,
+          3.490833,
+          4.093959
+        ],
+        "clang": [
+          4.388834,
+          3.823834,
+          4.199458,
+          3.88625,
+          4.123,
+          3.763917,
+          4.621
+        ],
+        "scipy": [
+          21.807041,
+          21.806125,
+          22.307333,
+          22.075084,
+          23.33925,
+          21.80525,
+          21.903792
+        ]
+      },
+      "median_ms": {
+        "arm64": 3.796417,
+        "clang": 4.123,
+        "scipy": 21.903792
+      },
+      "speedup": {
+        "clang": 1.0860240063196431,
+        "scipy": 5.769595911091958
+      }
     },
     {
-      "name": "central_bank_tvpvarsv_horseshoe_1500",
-      "description": "Central-bank scale TVP-VAR(2)-SV Horseshoe+ASIS+Omori10+IRFs (T=240, M=3, 1500 total sweeps)",
-      "arm64_neon_ms": 1465.587,
-      "clang_o3_ms": 697.454,
-      "scipy_ms": null,
-      "speedup_vs_scipy": null,
-      "speedup_vs_clang_o3": 0.48,
-      "arm64_runs_ms": [
-        1466.148,
-        1465.645,
-        1464.557,
-        1465.388,
-        1464.657,
-        1466.91,
-        1465.587
-      ],
-      "clang_runs_ms": [
-        697.454,
-        697.768,
-        699.778,
-        696.716,
-        704.531,
-        695.994,
-        695.746
-      ],
-      "scipy_runs_ms": null,
-      "max_abs_diff_arm_vs_clang": 6.335187094919092e-07,
-      "max_abs_diff_arm_vs_scipy": null,
-      "checksum_arm64": "ae9df6a965a7a78b",
-      "checksum_clang": "5c88f8d7745e4bcd",
-      "checksum_scipy": null
+      "name": "FF49 Omori",
+      "T": 6748,
+      "industries": 49,
+      "observations": 330652,
+      "draws": 4,
+      "burn": 2,
+      "seed_rule": "42 + column index",
+      "output_doubles": 661892,
+      "sha256_float64_le": {
+        "arm64": "93d8ffe4bda6830429160a38097dbc1f950a56304ce34ab555ad86516a79238b",
+        "clang": "a45789b6cd449978c350818d3f589dd33f1d7548a602c49d157460379fbbbf1d",
+        "scipy": "5517bcce9a17bd548bbae51c0c7e116cc9e9ab475fb061f78ec846a6551dcd4c"
+      },
+      "max_abs_error": {
+        "clang": 1.8189894035458565e-12,
+        "scipy": 3.637978807091713e-12
+      },
+      "within_1e_10": true,
+      "times_ms": {
+        "arm64": [
+          228.684084,
+          224.033334,
+          222.75475,
+          224.280959,
+          227.7185,
+          221.049209,
+          236.335875
+        ],
+        "clang": [
+          250.010291,
+          242.877375,
+          243.788667,
+          248.103917,
+          245.115,
+          243.103625,
+          283.566667
+        ],
+        "scipy": [
+          3031.92275,
+          3004.918916,
+          3019.730792,
+          3000.26825,
+          3026.661584,
+          3014.464916,
+          3037.918209
+        ]
+      },
+      "median_ms": {
+        "arm64": 224.280959,
+        "clang": 245.115,
+        "scipy": 3019.730792
+      },
+      "speedup": {
+        "clang": 1.0928925981630033,
+        "scipy": 13.464053326078385
+      }
     }
-  ]
+  ],
+  "long_chain_drift": [
+    {
+      "name": "horseshoe",
+      "T": 317,
+      "M": 3,
+      "lags": 1,
+      "draws": 100,
+      "burn": 50,
+      "irf_dates": [
+        0,
+        158,
+        316
+      ],
+      "irf_horizon": 8,
+      "output_doubles": 38608,
+      "sha256_float64_le": {
+        "arm64": "d86b3ce6ab61450ab262ac9082c77439718ae73e9c6c54f966fde3807a7c3f21",
+        "clang": "e0d6ffb2220f4f9f5da6991c5c3977b68ca535d1b8576f7a4422474477903b92",
+        "scipy": "b2724a4085ad595aed26b560e3baa5125122eac888056966dd565926ac0dfbe4"
+      },
+      "max_abs_error": {
+        "clang": 4.3550244299694896e-08,
+        "scipy": 4.305616130295675e-08
+      },
+      "within_1e_10": false,
+      "times_ms": {
+        "arm64": [
+          38.9995,
+          39.512583,
+          39.260875,
+          38.808542,
+          39.049167,
+          39.051042,
+          40.284958
+        ],
+        "clang": [
+          43.189041,
+          41.980125,
+          44.262917,
+          42.27025,
+          42.349542,
+          42.371583,
+          42.376166
+        ],
+        "scipy": [
+          813.918333,
+          813.94075,
+          795.498875,
+          822.204667,
+          792.968875,
+          784.6235,
+          785.388833
+        ]
+      },
+      "median_ms": {
+        "arm64": 39.051042,
+        "clang": 42.371583,
+        "scipy": 795.498875
+      },
+      "speedup": {
+        "clang": 1.0850307912398343,
+        "scipy": 20.370746445126866
+      }
+    },
+    {
+      "name": "triple_gamma",
+      "T": 317,
+      "M": 3,
+      "lags": 1,
+      "draws": 100,
+      "burn": 50,
+      "irf_dates": [
+        0,
+        158,
+        316
+      ],
+      "irf_horizon": 8,
+      "output_doubles": 38608,
+      "sha256_float64_le": {
+        "arm64": "569b5adc989f7d3fe70afa9b1335a2ca12dc80da0d8715d4fe450d0c22c7491b",
+        "clang": "af6e0fee8b35f630d1ffb87a4fc64f1b3149f354f2ac1046352ad6c5ac55aae3",
+        "scipy": "2f7502ff1306b701d88bdab9558fa923f286daf406ca9bc16ed4fb6918454c58"
+      },
+      "max_abs_error": {
+        "clang": 0.00010498459494101553,
+        "scipy": 0.00013132051606135065
+      },
+      "within_1e_10": false,
+      "times_ms": {
+        "arm64": [
+          39.711375,
+          38.798042,
+          38.724125,
+          39.415791,
+          39.719833,
+          38.530917,
+          41.280208
+        ],
+        "clang": [
+          42.260792,
+          42.355334,
+          41.860334,
+          44.565209,
+          43.250375,
+          42.002209,
+          43.251084
+        ],
+        "scipy": [
+          811.641834,
+          790.349042,
+          791.42575,
+          787.301917,
+          800.674292,
+          792.290208,
+          810.188625
+        ]
+      },
+      "median_ms": {
+        "arm64": 39.415791,
+        "clang": 42.355334,
+        "scipy": 792.290208
+      },
+      "speedup": {
+        "clang": 1.0745778005571422,
+        "scipy": 20.100832379591218
+      }
+    },
+    {
+      "name": "ssvs",
+      "T": 317,
+      "M": 3,
+      "lags": 1,
+      "draws": 100,
+      "burn": 50,
+      "irf_dates": [
+        0,
+        158,
+        316
+      ],
+      "irf_horizon": 8,
+      "output_doubles": 38608,
+      "sha256_float64_le": {
+        "arm64": "475e019d843f8eb015837db0d8545d2e749c0b8603d70782ab016b855de76e2b",
+        "clang": "c90bfe1aeace4ee14a37fdaeac29822e7270bbe25abe79ee5e954d7aeda554f0",
+        "scipy": "a16daa20d3bc1952ac92e8398842435faecf365423a99abbf208d7f76f95d71a"
+      },
+      "max_abs_error": {
+        "clang": 9.69976099440828e-10,
+        "scipy": 1.4014176485943608e-09
+      },
+      "within_1e_10": false,
+      "times_ms": {
+        "arm64": [
+          41.185459,
+          40.541084,
+          40.861834,
+          40.658458,
+          38.986834,
+          38.392583,
+          39.072625
+        ],
+        "clang": [
+          44.545542,
+          43.752708,
+          43.459542,
+          44.313833,
+          42.464666,
+          42.046917,
+          43.031958
+        ],
+        "scipy": [
+          814.330042,
+          803.022709,
+          804.168083,
+          794.732708,
+          792.145833,
+          786.456417,
+          788.31625
+        ]
+      },
+      "median_ms": {
+        "arm64": 40.541084,
+        "clang": 43.459542,
+        "scipy": 794.732708
+      },
+      "speedup": {
+        "clang": 1.0719876656480127,
+        "scipy": 19.60314401065349
+      }
+    }
+  ],
+  "empirical": {
+    "observations": 318,
+    "mean": [
+      0.7625046552786435,
+      0.7953578003921091,
+      0.9630399460568382
+    ],
+    "sample_sd": [
+      1.1023836190748106,
+      1.0666414101121662,
+      4.776426328632362
+    ],
+    "min": [
+      -8.204320604026982,
+      -9.05112666339285,
+      -17.563902201455228
+    ],
+    "max": [
+      7.4757496362447995,
+      8.521594713625547,
+      21.301509077950787
+    ],
+    "fit": {
+      "prior": "horseshoe",
+      "lags": 1,
+      "burn": 1000,
+      "draws": 2000,
+      "T_eff": 317,
+      "criteria": {
+        "dic": 2432.7721428431514,
+        "p_d": 172.10319979388896,
+        "d_bar": 2260.6689430492625,
+        "d_hat": 2088.5657432553735,
+        "waic": 2454.1005108124336,
+        "p_waic": 166.5833769193738,
+        "lppd": -1060.466878486843,
+        "integrated_loglik_at_mean": -1172.1772160338076
+      },
+      "loglik_chain": {
+        "ess": 48.83393094978585,
+        "mcse": 3.233173441962504
+      },
+      "dates": [
+        0,
+        158,
+        316
+      ],
+      "investment_fevd_h8": [
+        [
+          0.3923689834754684,
+          0.19776469770821284,
+          0.4098663188163181
+        ],
+        [
+          0.22047808034964111,
+          0.540489400032503,
+          0.23903251961785535
+        ],
+        [
+          0.14542071447614335,
+          0.14061125179719114,
+          0.7139680337266652
+        ]
+      ],
+      "gdp_impact_median": [
+        0.9100197750209542,
+        0.39676899490318945,
+        0.3770260986096251
+      ]
+    }
+  }
 }

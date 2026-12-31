@@ -383,6 +383,27 @@ class Arm64Asm:
         # ST1 {Vt.2D}, [Xn], #16
         self.emit(0x4C9F7800 | (rn << 5) | vt)
 
+    def ldr_q(self, vt: int, rn: int, offset: int) -> None:
+        self.emit(0x3DC00000 | ((offset // 16) << 10) | (rn << 5) | vt)
+
+    def str_q(self, vt: int, rn: int, offset: int) -> None:
+        self.emit(0x3D800000 | ((offset // 16) << 10) | (rn << 5) | vt)
+
+    def fmax_2d(self, vd: int, vn: int, vm: int) -> None:
+        self.emit(0x4E60F400 | (vm << 16) | (vn << 5) | vd)
+
+    def fmaxp_d(self, vd: int, vn: int) -> None:
+        self.emit(0x7E70F800 | (vn << 5) | vd)
+
+    def add_2d(self, vd: int, vn: int, vm: int) -> None:
+        self.emit(0x4EE08400 | (vm << 16) | (vn << 5) | vd)
+
+    def shl_2d(self, vd: int, vn: int, bits: int) -> None:
+        self.emit(0x4F405400 | (bits << 16) | (vn << 5) | vd)
+
+    def dup_2d_d1(self, vd: int, vn: int) -> None:
+        self.emit(0x4E180400 | (vn << 5) | vd)
+
     def fadd_2d(self, vd: int, vn: int, vm: int) -> None:
         # FADD Vd.2D, Vn.2D, Vm.2D
         self.emit(0x4E60D400 | (vm << 16) | (vn << 5) | vd)

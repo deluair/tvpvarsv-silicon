@@ -207,20 +207,24 @@ def _emit_inline_xoshiro_uniform(a: Arm64Asm, rng_reg: int, out_d: int) -> None:
     a.ldr_x(10, rng_reg, 8)
     a.ldr_x(11, rng_reg, 16)
     a.ldr_x(12, rng_reg, 24)
-    a.add(13, 10, 10, lsl=2)       # s1 * 5
-    a.ror_imm(13, 13, 64 - 7)
-    a.add(13, 13, 13, lsl=3)       # * 9
-    a.lsl_imm(14, 10, 17)
-    a.eor(11, 11, 9)
-    a.eor(12, 12, 10)
-    a.eor(10, 10, 11)
-    a.eor(9, 9, 12)
-    a.eor(11, 11, 14)
-    a.ror_imm(12, 12, 64 - 45)
+    _emit_uniform_step(a, 9, 10, 11, 12, out_d)
     a.str_x(9, rng_reg, 0)
     a.str_x(10, rng_reg, 8)
     a.str_x(11, rng_reg, 16)
     a.str_x(12, rng_reg, 24)
+
+
+def _emit_uniform_step(a, s0, s1, s2, s3, out_d):
+    a.add(13, s1, s1, lsl=2)  # s1 * 5
+    a.ror_imm(13, 13, 64 - 7)
+    a.add(13, 13, 13, lsl=3)  # * 9
+    a.lsl_imm(14, s1, 17)
+    a.eor(s2, s2, s0)
+    a.eor(s3, s3, s1)
+    a.eor(s1, s1, s2)
+    a.eor(s0, s0, s3)
+    a.eor(s2, s2, 14)
+    a.ror_imm(s3, s3, 64 - 45)
     a.lsr_imm(13, 13, 11)
     a.ucvtf_d_x(out_d, 13)
     a.ldr_d_lit(16, 1.0 / float(1 << 53))
@@ -293,43 +297,96 @@ def _emit_rng_normal(a: Arm64Asm) -> None:
     a.ret()
 
     a.label(".norm_slow")
-    a.prologue(saved_x=(19,), saved_d=(8, 9, 10))
-    a.mov(19, 0)
+    a.mov(15, 30)  # fn_log preserves x15 and d17..19
+    a.ldp_x(4, 5, 0)
+    a.ldp_x(6, 7, 0, 16)
+    _emit_normal_pair(a)
+    a.stp_x(4, 5, 0)
+    a.stp_x(6, 7, 0, 16)
+    a.str_d(1, 0, 40)
+    a.movz(9, 1, 0)
+    a.str_x(9, 0, 32)
+    a.fmul_d(0, 17, 0)  # return u * mul
+    a.mov(30, 15)
+    a.ret()
 
-    a.label(".norm_draw")
-    _emit_inline_xoshiro_uniform(a, 19, 0)
+    # x0 RNG, x1 v, x2 result, x3 count. Carry the four PRNG words
+    # across the entire path and fuse the Gaussian perturbation with stores.
+    a.label("rng_perturb")
+    a.mov(15, 30)
+    a.ldr_x(9, 0, 32)
+    a.cbz(9, ".perturb_init")
+    a.str_x(31, 0, 32)
+    a.ldr_d(0, 0, 40)
+    a.ldr_d(1, 1, 0)
+    a.fadd_d(0, 0, 1)
+    a.str_d(0, 2, 0)
+    a.add_imm(1, 1, 8)
+    a.add_imm(2, 2, 8)
+    a.sub_imm(3, 3, 1)
+    a.cbz(3, ".perturb_ret")
+    a.label(".perturb_init")
+    a.ldp_x(4, 5, 0)
+    a.ldp_x(6, 7, 0, 16)
+    a.label(".perturb_pair")
+    _emit_normal_pair(a)
+    a.fmul_d(0, 17, 0)
+    a.cmp_imm(3, 1)
+    a.b_cond("eq", ".perturb_tail")
+    a.ldp_d(2, 3, 1)
+    a.fadd_d(0, 0, 2)
+    a.fadd_d(1, 1, 3)
+    a.stp_d(0, 1, 2)
+    a.add_imm(1, 1, 16)
+    a.add_imm(2, 2, 16)
+    a.sub_imm(3, 3, 2)
+    a.cbnz(3, ".perturb_pair")
+    a.b(".perturb_save")
+    a.label(".perturb_tail")
+    a.str_x(3, 0, 32)
+    a.str_d(1, 0, 40)
+    a.ldr_d(1, 1, 0)
+    a.fadd_d(0, 0, 1)
+    a.str_d(0, 2, 0)
+    a.label(".perturb_save")
+    a.stp_x(4, 5, 0)
+    a.stp_x(6, 7, 0, 16)
+    a.label(".perturb_ret")
+    a.mov(30, 15)
+    a.ret()
+
+
+def _emit_normal_pair(a):
+    retry = a.new_label("polar")
+    a.label(retry)
+    _emit_uniform_step(a, 4, 5, 6, 7, 0)
     a.fadd_d(0, 0, 0)
     a.ldr_d_lit(1, 1.0)
-    a.fsub_d(8, 0, 1)        # d8 = u in [-1, 1)
+    a.fsub_d(17, 0, 1)        # d17 = u in [-1, 1)
 
-    _emit_inline_xoshiro_uniform(a, 19, 0)
+    _emit_uniform_step(a, 4, 5, 6, 7, 0)
     a.fadd_d(0, 0, 0)
     a.ldr_d_lit(1, 1.0)
-    a.fsub_d(9, 0, 1)        # d9 = v in [-1, 1)
+    a.fsub_d(18, 0, 1)  # d18 = v in [-1, 1)
 
-    a.fmul_d(10, 8, 8)
-    a.fmadd_d(10, 9, 9, 10)  # d10 = s = u^2 + v^2
+    a.fmul_d(19, 17, 17)
+    a.fmadd_d(19, 18, 18, 19)  # d19 = s = u^2 + v^2
 
-    a.fcmp_d_zero(10)
-    a.b_cond("le", ".norm_draw")
+    a.fcmp_d_zero(19)
+    a.b_cond("le", retry)
     a.ldr_d_lit(1, 1.0)
-    a.fcmp_d(10, 1)
-    a.b_cond("ge", ".norm_draw")
+    a.fcmp_d(19, 1)
+    a.b_cond("ge", retry)
 
     # mul = sqrt(-2 * log(s) / s)
-    a.fmov_d(0, 10)
+    a.fmov_d(0, 19)
     a.bl("fn_log")
     a.ldr_d_lit(1, -2.0)
     a.fmul_d(0, 0, 1)
-    a.fdiv_d(0, 0, 10)
+    a.fdiv_d(0, 0, 19)
     a.fsqrt_d(0, 0)
 
-    a.fmul_d(1, 9, 0)        # spare = v * mul
-    a.str_d(1, 19, 40)
-    a.movz(9, 1, 0)
-    a.str_x(9, 19, 32)
-    a.fmul_d(0, 8, 0)        # return u * mul
-    a.epilogue(saved_x=(19,), saved_d=(8, 9, 10))
+    a.fmul_d(1, 18, 0)        # spare = v * mul
 
 
 def _emit_rng_gamma(a: Arm64Asm) -> None:

@@ -9,7 +9,7 @@ import math
 
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve, solve_triangular
-from scipy.special import logsumexp
+from scipy.special import logsumexp, roots_genlaguerre, roots_jacobi
 
 HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 
@@ -33,10 +33,14 @@ def compute_fevd_from_irfs(irf_draws: np.ndarray) -> dict[str, np.ndarray]:
         FEVD[s, r, h, i, j] = sum_{l=0}^h Theta_{l,ij}^2 / sum_{m=0}^{M-1} sum_{l=0}^h Theta_{l,im}^2.
     Guaranteed to sum to 1.0 over shocks j for every (s, r, h, i).
     """
+    if not np.isfinite(irf_draws).all():
+        raise FloatingPointError("Nonfinite impulse response")
     sq = irf_draws * irf_draws
     cum_sq = np.cumsum(sq, axis=2)  # (S, n_dates, H+1, M, M)
     denom = np.sum(cum_sq, axis=-1, keepdims=True)
-    fevd_draws = cum_sq / np.maximum(denom, 1e-300)
+    if (denom <= 0).any() or not np.isfinite(denom).all():
+        raise FloatingPointError("Undefined forecast error variance")
+    fevd_draws = cum_sq / denom
     return {
         "draws": fevd_draws,
         "mean": np.mean(fevd_draws, axis=0),
@@ -319,58 +323,62 @@ def exact_precision_log_marginal_likelihood(
     )
 
 
-def _log_prior_logq(
-    lq: np.ndarray,
-    shrinkage: str,
-    a_q: float,
-    b_q: float,
-    tg_a: float,
-    tg_c: float,
-    ssvs_tau0: float,
-    ssvs_tau1: float,
-    tau2_scale: float = 0.01,
-    pi_val: float = 0.5,
-) -> float:
-    """Exact marginal log prior density log p(log q_1, ..., log q_d) matching each shrinkage prior."""
-    q = np.exp(lq)
+def _log_prior_factory(
+    shrinkage, a_q, b_q, tg_a, tg_c, tg_d1, tg_d2, ssvs_tau0, ssvs_tau1, ssvs_a_pi, ssvs_b_pi, dimension
+):
+    """Integrate the equation-wide latent scale after multiplying local densities."""
     if shrinkage == "ig":
-        d = len(lq)
-        ig_const = d * (a_q * math.log(b_q) - math.lgamma(a_q))
-        return float(ig_const - np.sum(a_q * lq + b_q / q))
-
+        const = dimension * (a_q * math.log(b_q) - math.lgamma(a_q))
+        return lambda x: const - np.sum(a_q * x + b_q * np.exp(-x))
     if shrinkage == "ssvs":
-        t0_2 = ssvs_tau0 * ssvs_tau0
-        t1_2 = ssvs_tau1 * ssvs_tau1
-        # p(log q) = sqrt(q/(2pi)) * [pi/t1 * exp(-q/(2 t1^2)) + (1-pi)/t0 * exp(-q/(2 t0^2))]
-        lp1 = math.log(pi_val) + 0.5 * lq - HALF_LOG_2PI - math.log(ssvs_tau1) - 0.5 * q / t1_2
-        lp0 = math.log(1.0 - pi_val) + 0.5 * lq - HALF_LOG_2PI - math.log(ssvs_tau0) - 0.5 * q / t0_2
-        return float(np.sum(np.logaddexp(lp1, lp0)))
+        # Product of d two-component densities is a degree-d polynomial in pi.
+        nodes, weights = roots_jacobi(dimension // 2 + 1, ssvs_b_pi - 1, ssvs_a_pi - 1)
+        pi = (nodes[:, None] + 1) / 2
+        lw = np.log(weights / weights.sum())
 
-    # Horseshoe (a=0.5, c=0.5, phi=tau2_scale) and Triple-Gamma (general a, c, phi=1.0):
-    # u = sin^2(theta) in (0, 1), psi(u) = phi * u / (1 - u) = phi * tan^2(theta)
-    # du = 2 sin(theta) cos(theta) dtheta
-    a_p = 0.5 if shrinkage == "horseshoe" else tg_a
-    c_p = 0.5 if shrinkage == "horseshoe" else tg_c
-    phi = tau2_scale if shrinkage == "horseshoe" else 1.0
-    nodes, weights = np.polynomial.legendre.leggauss(32)
-    theta = 0.25 * math.pi * (nodes + 1.0)
-    w_th = 0.25 * math.pi * weights
-    sin_t = np.sin(theta)
-    cos_t = np.cos(theta)
-    psi = phi * (sin_t / cos_t) ** 2  # (32,)
-    log_beta_norm = math.lgamma(a_p + c_p) - math.lgamma(a_p) - math.lgamma(c_p)
-    # log(Beta(sin^2 t; a, c) * 2 sin t cos t * w_th)
-    log_w_u = (
-        log_beta_norm
-        + (2.0 * a_p - 1.0) * np.log(sin_t)
-        + (2.0 * c_p - 1.0) * np.log(cos_t)
-        + math.log(2.0)
-        + np.log(w_th)
+        def spikes(x):
+            q = np.exp(x)
+            spike = np.log1p(-pi) - math.log(ssvs_tau0) - q / (2 * ssvs_tau0**2)
+            slab = np.log(pi) - math.log(ssvs_tau1) - q / (2 * ssvs_tau1**2)
+            return logsumexp(lw + np.sum(0.5 * x - HALF_LOG_2PI + np.logaddexp(spike, slab), axis=1))
+
+        return spikes
+    if shrinkage == "horseshoe":
+        # Half-Cauchy squared has a beta-prime(1/2, 1/2) law.
+        nodes, weights = roots_jacobi(48, -0.5, -0.5)
+        scale = (1 + nodes) / (1 - nodes)
+        a, c = 0.5, 0.5
+    elif shrinkage == "triple_gamma":
+        nodes, weights = roots_genlaguerre(48, tg_d1 - 1)
+        scale = nodes / tg_d2
+        a, c = tg_a, tg_c
+    else:
+        raise ValueError("Unknown prior")
+    global_lw = np.log(weights / weights.sum())
+    # Local beta-prime mixing via u = sin(theta)^2. The log q Jacobian
+    # includes both signs of the Gaussian innovation standard deviation.
+    nodes, weights = np.polynomial.legendre.leggauss(64)
+    theta = (nodes + 1) * math.pi / 4
+    psi = scale[:, None] * np.tan(theta) ** 2
+    local_lw = (
+        math.lgamma(a + c)
+        - math.lgamma(a)
+        - math.lgamma(c)
+        + (2 * a - 1) * np.log(np.sin(theta))
+        + (2 * c - 1) * np.log(np.cos(theta))
+        + np.log(weights * math.pi / 2)
+        - 0.5 * np.log(psi)
     )
-    # Broadcast: q (d, 1), psi (1, 32)
-    log_kern = 0.5 * lq[:, None] - HALF_LOG_2PI - 0.5 * np.log(psi)[None, :] - 0.5 * q[:, None] / psi[None, :]
-    log_p = logsumexp(log_kern + log_w_u[None, :], axis=1)
-    return float(np.sum(log_p))
+
+    def mixture(x):
+        logp = (
+            0.5 * x
+            - HALF_LOG_2PI
+            + logsumexp(local_lw[:, :, None] - np.exp(x) / (2 * psi[:, :, None]), axis=1)
+        )
+        return logsumexp(global_lw + logp.sum(axis=1))
+
+    return mixture
 
 
 def chan_eisenstat_marginal_likelihood(
@@ -391,14 +399,27 @@ def chan_eisenstat_marginal_likelihood(
     ssvs_tau1: float = 0.25,
     n_is: int = 64,
     seed: int = 42,
+    tg_d1: float = 1.0,
+    tg_d2: float = 1.0,
+    ssvs_a_pi: float = 1.0,
+    ssvs_b_pi: float = 1.0,
+    sv_a_eta: float = 3.0,
+    sv_b_eta: float = 0.05,
+    sv_mu_h0: float = -1.0,
+    sv_v_h0: float = 4.0,
 ) -> dict[str, float]:
-    """Chan & Eisenstat (2018) cross-entropy / importance-sampling log marginal likelihood
-    estimator for the triangular TVP-VAR-SV model, integrating out theta_{1:T} analytically
-    via the exact O(T) precision identity and combining with Student-t importance sampling
-    in log(q) space using the exact shrinkage prior density.
+    """Conditional evidence at the posterior mean volatility path.
 
-    Returns log_ml, log_ml_se, laplace_log_ml cross-check, and mean_sigma2_eta.
+    Integrate coefficients by Kalman recursion and log q by Student-t IS.
+    log_ml conditions on h. joint_log_ml integrates h and its innovation
+    variance as well. The empirical prior center is fixed in both cases.
+    Inspect the minimum equation weight ESS before interpreting either.
     """
+    if n_is < 2 or len(q_draws) < 2:
+        raise ValueError("Need at least two proposal samples and posterior draws")
+    min_ess = joint_min_ess = float(n_is)
+    joint_total = joint_var = 0.0
+    sv_rng = np.random.default_rng(np.random.SeedSequence(seed).spawn(1)[0])
     T_eff, M = Y_obs.shape
     k0 = 1 + M * p
     rng = np.random.default_rng(seed)
@@ -428,21 +449,34 @@ def chan_eisenstat_marginal_likelihood(
         c_fac, lower = cho_factor(cov_lq)
         L_prop = np.tril(c_fac) if lower else np.triu(c_fac).T
         log_det_cov = 2.0 * float(np.sum(np.log(np.diag(L_prop))))
-        tau2_hat = float(np.median(q_eq))
+        logprior = _log_prior_factory(
+            shrinkage, a_q, b_q, tg_a, tg_c, tg_d1, tg_d2, ssvs_tau0, ssvs_tau1, ssvs_a_pi, ssvs_b_pi, d
+        )
 
         log_w = np.empty(n_is, dtype=np.float64)
+        joint_w = np.empty(n_is)
+        # Student proposal for log sigma_eta^2, fitted separately per equation.
+        log_eta = np.log(sigma2_eta_draws[:, eq])
+        eta_loc = log_eta.mean()
+        eta_scale = math.sqrt(log_eta.var(ddof=1) + 1e-3)
+        eta_const = (
+            sv_a_eta * math.log(sv_b_eta)
+            - math.lgamma(sv_a_eta)
+            - math.lgamma(5.5)
+            + math.lgamma(5.0)
+            + 0.5 * math.log(10 * math.pi)
+            + math.log(eta_scale)
+        )
         for s in range(n_is):
             z = rng.standard_normal(d)
             chi_scale = math.sqrt(10.0 / rng.chisquare(10.0))
-            lq_draw = np.clip(mu_lq + (L_prop @ z) * chi_scale, -25.0, 2.0)
+            lq_draw = mu_lq + (L_prop @ z) * chi_scale
             q_draw = np.exp(lq_draw)
 
-            ll_exact = exact_precision_log_marginal_likelihood(
+            ll_exact = exact_kalman_log_marginal_likelihood(
                 y_i, X_i, mu0_i, V0_i, np.diag(q_draw), obs_var_i
             )
-            log_pr = _log_prior_logq(
-                lq_draw, shrinkage, a_q, b_q, tg_a, tg_c, ssvs_tau0, ssvs_tau1, tau2_scale=tau2_hat
-            )
+            log_pr = logprior(lq_draw)
 
             diff = lq_draw - mu_lq
             quad = float(diff @ cho_solve((c_fac, lower), diff))
@@ -456,19 +490,54 @@ def chan_eisenstat_marginal_likelihood(
             )
             log_w[s] = ll_exact + log_pr - log_prop
 
+            # Gaussian path proposal with random-walk precision plus the
+            # expected information (1/2) of one Gaussian log variance.
+            z_eta = sv_rng.standard_t(10)
+            log_s2 = eta_loc + eta_scale * z_eta
+            s2 = math.exp(log_s2)
+            eta_ratio = eta_const - sv_a_eta * log_s2 - sv_b_eta / s2 + 5.5 * math.log1p(z_eta * z_eta / 10)
+            v1 = sv_v_h0 + s2
+            diag = np.full(T_eff, 0.5)
+            diag[0] += 1 / v1
+            diag[:-1] += 1 / s2
+            diag[1:] += 1 / s2
+            ld, ls = _tridiag_chol(diag, np.full(T_eff - 1, -1 / s2))
+            z_h = sv_rng.standard_normal(T_eff)
+            path = h_mean[eq] + _tridiag_back_solve(ld, ls, z_h)
+            h_ratio = (
+                0.5
+                * (
+                    z_h @ z_h
+                    - math.log(v1)
+                    - (T_eff - 1) * log_s2
+                    - (path[0] - sv_mu_h0) ** 2 / v1
+                    - np.sum(np.diff(path) ** 2) / s2
+                )
+                - np.log(ld).sum()
+            )
+            ll_joint = exact_kalman_log_marginal_likelihood(
+                y_i, X_i, mu0_i, V0_i, np.diag(q_draw), np.exp(path)
+            )
+            joint_w[s] = ll_joint + log_pr - log_prop + eta_ratio + h_ratio
+
+        joint_norm = logsumexp(joint_w)
+        joint_total += joint_norm - math.log(n_is)
+        joint_ess = 1 / np.sum(np.exp(2 * (joint_w - joint_norm)))
+        joint_min_ess = min(joint_min_ess, float(joint_ess))
+        joint_var += max(0.0, 1 / joint_ess - 1 / n_is)
+
         lml_eq = float(logsumexp(log_w) - math.log(n_is))
         w_norm = np.exp(log_w - logsumexp(log_w))
         ess = 1.0 / float(np.sum(w_norm * w_norm))
+        min_ess = min(min_ess,ess)
         se_eq = math.sqrt(max((1.0 / max(ess, 1.0)) - (1.0 / n_is), 0.0))
 
         # Laplace-Metropolis cross-check at posterior mean log_q
         q_hat = np.exp(mu_lq)
-        ll_hat = exact_precision_log_marginal_likelihood(
+        ll_hat = exact_kalman_log_marginal_likelihood(
             y_i, X_i, mu0_i, V0_i, np.diag(q_hat), obs_var_i
         )
-        lp_hat = _log_prior_logq(
-            mu_lq, shrinkage, a_q, b_q, tg_a, tg_c, ssvs_tau0, ssvs_tau1, tau2_scale=tau2_hat
-        )
+        lp_hat = logprior(mu_lq)
         lap_eq = ll_hat + lp_hat + 0.5 * d * math.log(2.0 * math.pi) + 0.5 * log_det_cov
 
         log_ml_total += lml_eq
@@ -476,8 +545,112 @@ def chan_eisenstat_marginal_likelihood(
         laplace_total += lap_eq
 
     return {
+        "joint_log_ml": float(joint_total),
+        "joint_log_ml_se": math.sqrt(joint_var),
+        "joint_min_weight_ess": joint_min_ess,
         "log_ml": float(log_ml_total),
+        "min_weight_ess": min_ess,
         "log_ml_se": float(math.sqrt(var_total)),
         "laplace_log_ml": float(laplace_total),
         "mean_sigma2_eta": float(np.mean(sigma2_eta_draws)),
     }
+
+
+def chain_diagnostics(draws):
+    """Geyer initial monotone sequence ESS and MCSE for scalar posterior means."""
+    x = np.asarray(draws, dtype=float)
+    if x.ndim != 1 or len(x) < 4 or not np.isfinite(x).all():
+        raise ValueError("Need at least four finite scalar draws")
+    n = len(x)
+    f = np.fft.rfft(x - x.mean(), n=2 * n)
+    ac = np.fft.irfft(f * f.conj(), n=2 * n)[:n]
+    if ac[0] <= 0:
+        raise ValueError("Constant chain")
+    pairs = ac[: 2 * (n // 2)].reshape(-1, 2).sum(axis=1) / ac[0]
+    pairs = np.minimum.accumulate(pairs)
+    tau = max(1.0, -1.0 + 2 * pairs[pairs > 0].sum())
+    return {"ess": float(n / tau), "mcse": float(x.std(ddof=1) * np.sqrt(tau / n))}
+
+
+def regression_diagnostic(
+    X, y, method="HC3", *, clusters=None, bandwidth=None, block_size=1, draws=999, seed=42
+):
+    """Static OLS comparator. X includes any intercept. No posterior rescaling."""
+    x, y = np.asarray(X, float), np.asarray(y, float)
+    if (
+        x.ndim != 2
+        or y.shape != (len(x),)
+        or not x.size
+        or not np.isfinite(y).all()
+        or not np.isfinite(x).all()
+    ):
+        raise ValueError("Expected finite design and single response")
+    n, d = x.shape
+    u, singular, vt = np.linalg.svd(x, full_matrices=False)
+    rank = int(np.sum(singular > singular[0] * max(n, d) * np.finfo(float).eps))
+    if rank != d or rank == n:
+        raise ValueError("Static coefficient inference requires full rank and residual degrees of freedom")
+    pinv = (vt.T / singular) @ u.T
+    beta = pinv @ y
+    e = y - x @ beta
+    method = method.upper()
+    if method in ("HC0", "HC1", "HC2", "HC3", "HAC"):
+        if method in ("HC2", "HC3"):
+            residual_leverage = 1 - (u * u).sum(axis=1)
+            if np.min(residual_leverage) <= 1e-12:
+                raise ValueError("Unit leverage prevents HC adjustment")
+            e /= residual_leverage ** (0.5 if method == "HC2" else 1.0)
+        influence = pinv * e
+        cov = influence @ influence.T
+        if method == "HC1":
+            cov *= n / (n - d)
+        if method == "HAC":
+            if not isinstance(bandwidth, int) or not 0 <= bandwidth < n:
+                raise ValueError("HAC requires integer bandwidth in [0,n)")
+            for lag in range(1, bandwidth + 1):
+                cross = influence[:, lag:] @ influence[:, :-lag].T
+                cov += (1 - lag / (bandwidth + 1)) * (cross + cross.T)
+    elif method in ("CRV1", "CRV2", "CRV3"):
+        groups = np.asarray(clusters)
+        if groups.shape != (n,) or any(
+            g is None or (isinstance(g, (float, np.floating)) and not np.isfinite(g)) for g in groups
+        ):
+            raise ValueError("Supply one valid cluster label per row")
+        ids, inv = np.unique(groups, return_inverse=True)
+        g = len(ids)
+        if g < 2:
+            raise ValueError("Need at least two clusters")
+        cov = np.zeros((d, d))
+        for idx in range(g):
+            mask = inv == idx
+            resid = e[mask]
+            if method != "CRV1":
+                # Apply (I-H_gg)^(-p) only on the column space of U_g.
+                left, vals, _ = np.linalg.svd(u[mask], full_matrices=False)
+                gaps = 1 - vals**2
+                if gaps.min() <= 1e-12:
+                    raise ValueError("Deleting a cluster loses rank")
+                power = -0.5 if method == "CRV2" else -1.0
+                resid += left @ ((gaps**power - 1) * (left.T @ resid))
+            score = pinv[:, mask] @ resid
+            cov += np.outer(score, score)
+        if method == "CRV1":
+            cov *= g / (g - 1) * (n - 1) / (n - d)
+        elif method == "CRV3":
+            cov *= (g - 1) / g
+    elif method == "BOOTSTRAP":
+        if not 1 <= block_size < n or draws < 2:
+            raise ValueError("Invalid circular block length or replicate count")
+        rng = np.random.default_rng(seed)
+        reps = np.empty((draws, d))
+        for k in range(draws):
+            starts = rng.integers(n, size=(math.ceil(n / block_size), 1))
+            idx = ((starts + np.arange(block_size)) % n).ravel()[:n]
+            est, _, r, _ = np.linalg.lstsq(x[idx], y[idx], rcond=None)
+            if r != d:
+                raise ValueError("Rank deficient bootstrap sample")
+            reps[k] = est
+        cov = np.atleast_2d(np.cov(reps, rowvar=False))
+    else:
+        raise ValueError(f"Unknown covariance method {method}")
+    return {"beta": beta, "covariance": cov, "se": np.sqrt(np.diag(cov)), "rank": rank}

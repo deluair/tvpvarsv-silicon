@@ -15,7 +15,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy.linalg import solve_triangular
+from scipy.linalg import cholesky_banded, solve_banded, solve_triangular
 
 from .constants import (
     KSC7_INV_V,
@@ -188,19 +188,6 @@ class Xoshiro256SS:
                 return (1.0 / res) if flip else res
 
 
-def _chol_jitter(A: np.ndarray) -> tuple[np.ndarray, float]:
-    d = A.shape[0]
-    L = np.zeros((d, d), dtype=np.float64)
-    sum_log = 0.0
-    for i in range(d):
-        for j in range(i):
-            L[i, j] = (A[i, j] - float(np.dot(L[i, :j], L[j, :j]))) / L[j, j]
-        diag = max(A[i, i] - float(np.dot(L[i, :i], L[i, :i])), 1e-12)
-        L[i, i] = math.sqrt(diag)
-        sum_log += math.log(L[i, i])
-    return L, sum_log
-
-
 def band_precision_sample_scipy(
     D: np.ndarray,
     E: np.ndarray,
@@ -211,46 +198,44 @@ def band_precision_sample_scipy(
 ) -> tuple[float, np.ndarray, np.ndarray]:
     """O(T d^3) Chan-Jeliazkov / Chan-Eisenstat band-Cholesky precision sampler in NumPy/SciPy."""
     T, d, _ = D.shape
-    L_diag = np.zeros((T, d, d), dtype=np.float64)
-    L_sub = np.zeros((max(T - 1, 0), d, d), dtype=np.float64)
-
-    L_diag[0], sum_log = _chol_jitter(D[0])
-    for t in range(1, T):
-        # Solve L_sub[t-1] @ L_diag[t-1].T = E[t-1]  <=>  L_diag[t-1] @ L_sub[t-1].T = E[t-1].T
-        L_sub[t - 1] = solve_triangular(L_diag[t - 1], E[t - 1].T, lower=True).T
-        S = D[t] - L_sub[t - 1] @ L_sub[t - 1].T
-        L_diag[t], slog = _chol_jitter(S)
-        sum_log += slog
-
-    log_det_K = 2.0 * sum_log
-
-    # Forward solve L * v = b
-    v = np.zeros((T, d), dtype=np.float64)
-    v[0] = solve_triangular(L_diag[0], b[0], lower=True)
-    for t in range(1, T):
-        rhs = b[t] - L_sub[t - 1] @ v[t - 1]
-        v[t] = solve_triangular(L_diag[t], rhs, lower=True)
-
-    # Backward solve L^T * mean = v
-    mean = _band_backward(L_diag, L_sub, v)
-
+    if (
+        not T
+        or not d
+        or D.shape != (T, d, d)
+        or E.shape != (T - 1, d, d)
+        or b.shape != (T, d)
+        or n_samples < 0
+        or not np.isfinite(b).all()
+        or not np.allclose(D, D.transpose(0, 2, 1), rtol=1e-12, atol=1e-14)
+    ):
+        raise ValueError("Invalid block precision dimensions, symmetry or RHS")
+    # Pack the lower triangle for LAPACK PBTRF. Avoid dense Td by Td allocation.
+    n = T * d
+    width = min(2 * d - 1, n - 1)
+    band = np.zeros((width + 1, n))
+    for j in range(d):
+        band[: d - j, j::d] = D[:, j:, j].T
+        if T > 1:
+            band[d - j : 2 * d - j, j:-d:d] = E[:, :, j].T
+    lower = cholesky_banded(band, lower=True, overwrite_ab=True)
+    logdet = 2 * float(np.log(lower[0]).sum())
     if rng is None:
         rng = Xoshiro256SS(seed)
-    samples = np.empty((n_samples, T, d), dtype=np.float64)
-    for s in range(n_samples):
-        z = np.array([rng.normal() for _ in range(T * d)], dtype=np.float64).reshape(T, d)
-        samples[s] = _band_backward(L_diag, L_sub, v + z)
-    return log_det_K, mean, samples
-
-
-def _band_backward(L_diag: np.ndarray, L_sub: np.ndarray, w: np.ndarray) -> np.ndarray:
-    T, d = w.shape
-    x = np.empty((T, d), dtype=np.float64)
-    x[T - 1] = solve_triangular(L_diag[T - 1].T, w[T - 1], lower=False)
-    for t in range(T - 2, -1, -1):
-        rhs = w[t] - L_sub[t].T @ x[t + 1]
-        x[t] = solve_triangular(L_diag[t].T, rhs, lower=False)
-    return x
+    z = np.fromiter((rng.normal() for _ in range(n_samples * n)), dtype=float, count=n_samples * n)
+    if n == 1:
+        v = b.ravel() / lower[0]
+        solutions = (v + np.r_[0.0, z]) / lower[0]
+    else:
+        v = solve_banded((width, 0), lower, b.ravel(), check_finite=False)
+        rhs = np.broadcast_to(v, (n_samples + 1, n)).copy()
+        rhs[1:] += z.reshape(n_samples, n)
+        # Transpose each band into LAPACK upper storage for all RHS at once.
+        upper = np.zeros_like(lower)
+        for k in range(width + 1):
+            upper[width - k, k:] = lower[k, : n - k]
+        solutions = solve_banded((0, width), upper, rhs.T, check_finite=False).T
+    paths = solutions.reshape(n_samples + 1, T, d)
+    return logdet, paths[0], paths[1:]
 
 
 def _sv_tridiag_sample(
@@ -296,29 +281,18 @@ def _sv_omori_step(
     K = len(m_tbl)
 
     inv_s2 = 1.0 / max(sigma2_eta, 1e-8)
-    D = np.empty(T, dtype=np.float64)
-    E = np.full(max(T - 1, 0), -inv_s2, dtype=np.float64)
-    b = np.empty(T, dtype=np.float64)
-
-    for t in range(T):
-        y_star = math.log(u[t] * u[t] + offset)
-        diff = y_star - h[t]
-        lw = [log_c_tbl[k] - 0.5 * ((diff - m_tbl[k]) ** 2) * inv_v_tbl[k] for k in range(K)]
-        mx = max(lw)
-        cdf = []
-        acc = 0.0
-        for k in range(K):
-            acc += math.exp(lw[k] - mx)
-            cdf.append(acc)
-        target = rng.uniform() * acc
-        chosen = K - 1
-        for k in range(K - 1):
-            if target <= cdf[k]:
-                chosen = k
-                break
-        prior_d = 2.0 * inv_s2 if t < T - 1 else inv_s2
-        D[t] = prior_d + inv_v_tbl[chosen]
-        b[t] = (y_star - m_tbl[chosen]) * inv_v_tbl[chosen] + (h0 * inv_s2 if t == 0 else 0.0)
+    y_star = np.log(u * u + offset)
+    diff = (y_star - h)[:, None] - m_tbl
+    logw = log_c_tbl - 0.5 * diff * diff * inv_v_tbl
+    cdf = np.cumsum(np.exp(logw - logw.max(axis=1, keepdims=True)), axis=1)
+    target = np.fromiter((rng.uniform() for _ in range(T)), float, count=T) * cdf[:, -1]
+    chosen = np.sum(cdf[:, : K - 1] < target[:, None], axis=1)
+    precision = np.asarray(inv_v_tbl)[chosen]
+    D = precision + 2.0 * inv_s2
+    D[-1] = precision[-1] + inv_s2
+    E = np.full(T - 1, -inv_s2)
+    b = (y_star - np.asarray(m_tbl)[chosen]) * precision
+    b[0] += h0 * inv_s2
 
     h_new = np.clip(_sv_tridiag_sample(D, E, b, rng), -16.0, 16.0)
 
@@ -485,21 +459,15 @@ def tvpvar_fit_scipy(
         tdoff = doff * T_eff
         for it in range(total_iters):
             # Step 1: O(T d^3) band-Cholesky precision sampler for theta_{1:T}
-            D_blk = np.zeros((T_eff, d, d), dtype=np.float64)
-            E_blk = np.zeros((T_eff - 1, d, d), dtype=np.float64)
-            b_vec = np.zeros((T_eff, d), dtype=np.float64)
             inv_q = 1.0 / np.maximum(q, 1e-12)
             w_t = np.exp(-h_i)
-            for t in range(T_eff):
-                D_blk[t] = w_t[t] * np.outer(X_i[t], X_i[t])
-                b_vec[t] = (w_t[t] * y_i[t]) * X_i[t]
-                if t < T_eff - 1:
-                    D_blk[t][np.diag_indices(d)] += 2.0 * inv_q
-                    E_blk[t][np.diag_indices(d)] = -inv_q
-                else:
-                    D_blk[t][np.diag_indices(d)] += inv_q
-                if t == 0:
-                    b_vec[0] += inv_q * theta0
+            D_blk = w_t[:, None, None] * (X_i[:, :, None] * X_i[:, None, :])
+            E_blk = np.broadcast_to(-np.diag(inv_q), (T_eff - 1, d, d))
+            ix = np.arange(d)
+            D_blk[:-1, ix, ix] += 2 * inv_q
+            D_blk[-1, ix, ix] += inv_q
+            b_vec = (w_t * y_i)[:, None] * X_i
+            b_vec[0] += inv_q * theta0
             _, _, draws_th = band_precision_sample_scipy(D_blk, E_blk, b_vec, n_samples=1, rng=rng)
             theta = draws_th[0]
 
@@ -528,14 +496,10 @@ def tvpvar_fit_scipy(
                     P_a[j, j] = inv_v0
                     r_a[j] = mu0_i[j] * inv_v0
                     P_a[d + j, d + j] = 1.0 / max(psi[j], 1e-10)
-                w_t = np.exp(-h_i)
-                for t in range(T_eff):
-                    zt = np.empty(m, dtype=np.float64)
-                    zt[:d] = X_i[t]
-                    zt[d:] = X_i[t] * ((theta[t] - theta0) / omega)
-                    P_a += w_t[t] * np.outer(zt, zt)
-                    r_a += (w_t[t] * y_i[t]) * zt
-                L_a, _ = _chol_jitter(P_a)
+                Z = np.hstack((X_i, X_i * ((theta - theta0) / omega)))
+                P_a += Z.T @ (w_t[:, None] * Z)
+                r_a += Z.T @ (w_t * y_i)
+                L_a = np.linalg.cholesky(P_a)
                 v_a = solve_triangular(L_a, r_a, lower=True)
                 z_a = np.array([rng.normal() for _ in range(m)], dtype=np.float64)
                 alpha_new = solve_triangular(L_a.T, v_a + z_a, lower=False)
@@ -679,6 +643,14 @@ def tvpvar_fit_primiceri(
     irf_dates: np.ndarray | None = None,
     seed: int = 42,
     use_native_band: bool = False,
+    a_q: float = 3.0,
+    b_q: float = 0.01,
+    sv_mu_h0: float = -1.0,
+    sv_v_h0: float = 4.0,
+    sv_a_eta: float = 3.0,
+    sv_b_eta: float = 0.05,
+    sv_offset: float = 1e-4,
+    binary_path=None,
 ) -> dict[str, np.ndarray]:
     """Classic Primiceri (2005) / Del Negro-Primiceri (2015) reduced-form 2-block TVP-VAR-SV.
 
@@ -707,12 +679,18 @@ def tvpvar_fit_primiceri(
     a0_list = [np.zeros(i, dtype=np.float64) for i in range(1, M)]
     q_a_list = [np.full(i, 1e-3, dtype=np.float64) for i in range(1, M)]
 
-    h = np.full((M, T_eff), -1.0, dtype=np.float64)
-    h0 = np.full(M, -1.0, dtype=np.float64)
+    h = np.full((M, T_eff), sv_mu_h0, dtype=np.float64)
+    h0 = np.full(M, sv_mu_h0, dtype=np.float64)
     s2_eta = np.full(M, 0.05, dtype=np.float64)
 
     beta_sum = np.zeros((T_eff, k_beta), dtype=np.float64)
-    h_sum = np.zeros((M, T_eff), dtype=np.float64)
+    h_sum = np.zeros_like(h)
+    h_sq = np.zeros_like(h)
+    beta_sq = np.zeros_like(beta)
+    a_sum = [np.zeros_like(x) for x in a_list]
+    a_sq = [np.zeros_like(x) for x in a_list]
+    q_draws = np.empty((n_draws, k_beta + M * (M - 1) // 2))
+    eta_draws = np.empty((n_draws, M))
     ll_mat = np.zeros((n_draws, T_eff), dtype=np.float64)
     irf_draws = np.zeros((n_draws, n_irf, irf_horizon + 1, M, M), dtype=np.float64)
 
@@ -739,14 +717,14 @@ def tvpvar_fit_primiceri(
                 rhs_b[0] += inv_qb * beta0
 
         if use_native_band:
-            _, _, draws_b = run_band_precision_native(D_b, E_b, rhs_b, n_samples=1, seed=rng.next_u64() & 0xFFFFFFFF)
+            _, _, draws_b = run_band_precision_native(D_b, E_b, rhs_b, n_samples=1, seed=rng.next_u64(), binary_path=binary_path)
         else:
             _, _, draws_b = band_precision_sample_scipy(D_b, E_b, rhs_b, n_samples=1, rng=rng)
         beta = draws_b[0]
 
         for j in range(k_beta):
             S_j = (beta[0, j] - beta0[j]) ** 2 + float(np.sum(np.diff(beta[:, j]) ** 2))
-            q_beta[j] = min(max(1.0 / rng.gamma(3.0 + 0.5 * T_eff, 0.01 + 0.5 * S_j), 1e-10), 1.0)
+            q_beta[j] = min(max(1.0 / rng.gamma(a_q + 0.5 * T_eff, b_q + 0.5 * S_j), 1e-10), 1.0)
 
         # Reduced-form residuals u_t = y_t - B_t x_t
         U = np.empty((T_eff, M), dtype=np.float64)
@@ -779,7 +757,7 @@ def tvpvar_fit_primiceri(
                 S_j = (a_list[i - 1][0, j] - a0_list[i - 1][j]) ** 2 + float(
                     np.sum(np.diff(a_list[i - 1][:, j]) ** 2)
                 )
-                q_a_list[i - 1][j] = min(max(1.0 / rng.gamma(3.0 + 0.5 * T_eff, 0.01 + 0.5 * S_j), 1e-10), 1.0)
+                q_a_list[i - 1][j] = min(max(1.0 / rng.gamma(a_q + 0.5 * T_eff, b_q + 0.5 * S_j), 1e-10), 1.0)
 
         # Orthogonalized residuals u_tilde_t = A_t u_t
         U_orth = U.copy()
@@ -790,13 +768,22 @@ def tvpvar_fit_primiceri(
         # 3. Del Negro & Primiceri (2015) SV step
         for i in range(M):
             h[i], h0[i], s2_eta[i] = _sv_omori_step(
-                U_orth[:, i], h[i], h0[i], s2_eta[i], sv_mix_code, -1.0, 4.0, 3.0, 0.05, 1e-4, rng
+                U_orth[:, i], h[i], h0[i], s2_eta[i], sv_mix_code, sv_mu_h0, sv_v_h0, sv_a_eta, sv_b_eta, sv_offset, rng
             )
 
         if it >= burn and (it - burn) % thin == 0:
             s = (it - burn) // thin
             beta_sum += beta
             h_sum += h
+            h_sq += h * h
+            beta_sq += beta * beta
+            eta_draws[s] = s2_eta
+            q_draws[s] = np.concatenate(
+                [np.r_[q_beta[i * k0 : (i + 1) * k0], q_a_list[i - 1] if i else []] for i in range(M)]
+            )
+            for i, a in enumerate(a_list):
+                a_sum[i] += a
+                a_sq[i] += a * a
             for t in range(T_eff):
                 ll_mat[s, t] = float(
                     np.sum(-HALF_LOG_2PI - 0.5 * (h[:, t] + (U_orth[t] ** 2) * np.exp(-h[:, t])))
@@ -819,6 +806,13 @@ def tvpvar_fit_primiceri(
     mx = np.max(ll_mat, axis=0)
     return {
         "beta_mean": beta_sum / n_draws,
+        "beta0": beta0,
+        "beta_var": np.maximum(beta_sq / n_draws - (beta_sum / n_draws) ** 2, 0),
+        "a_mean": [x / n_draws for x in a_sum],
+        "a_var": [np.maximum(x / n_draws - (y / n_draws) ** 2, 0) for x, y in zip(a_sq, a_sum)],
+        "h_var": np.maximum(h_sq / n_draws - (h_sum / n_draws) ** 2, 0),
+        "sigma2_eta_draws": eta_draws,
+        "q_draws": q_draws,
         "h_mean": h_sum / n_draws,
         "loglik_draws": np.sum(ll_mat, axis=1),
         "pointwise_ll_mean": np.mean(ll_mat, axis=0),

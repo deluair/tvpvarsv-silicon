@@ -22,11 +22,12 @@ from .constants import (
     OP_SV_OMORI_SMOOTH,
     OP_TVPVAR_FIT,
     PROTOCOL_MAGIC,
+    PROTOCOL_VERSION,
     SHRINKAGE_HORSESHOE,
     SHRINKAGE_IG,
     SHRINKAGE_TRIPLE_GAMMA,
 )
-from .kernel_linalg import emit_linalg_and_sv
+from .kernel_linalg import _SMALL, emit_linalg_and_sv
 from .kernel_math import emit_math_and_syscalls
 from .macho import emit_macho_arm64
 
@@ -71,6 +72,9 @@ def _emit_entry(a: Arm64Asm) -> None:
     a.b("sys_exit")
 
     a.label(".magic_ok")
+    a.ldr_w(9, SP, 4)
+    a.cmp_imm(9, PROTOCOL_VERSION)
+    a.b_cond("ne", ".bad_protocol")
     a.ldr_w(9, SP, 8)  # op code
     a.cmp_imm(9, OP_MATH_SELFTEST)
     a.b_cond("eq", "op_math_selftest")
@@ -81,6 +85,7 @@ def _emit_entry(a: Arm64Asm) -> None:
     a.cmp_imm(9, OP_TVPVAR_FIT)
     a.b_cond("eq", "op_tvpvar_fit")
 
+    a.label(".bad_protocol")
     a.movz(0, 22, 0)
     a.b("sys_exit")
 
@@ -374,11 +379,11 @@ def _emit_op_sv_omori(a: Arm64Asm) -> None:
     a.ldr_d(2, SP, 64)
     a.str_d(2, SP, 168)   # b_eta
     a.ldr_d(2, SP, 72)
-    a.str_d(2, SP, 176)   # offset
+    a.str_d(2, SP, 176)  # offset
 
-    # Arena: u[T], h[T], scratch[6*T], h_mean[T], h_var[T], s2_draws[n_draws], h0_draws[n_draws], ll_draws[n_draws]
-    a.movz(9, 10, 0)
-    a.mul(10, 19, 9)      # 10*T
+    # Arena: u[T], h[T], scratch[6*T], y_star[T], h_mean[T], h_var[T], s2_draws[n_draws], h0_draws[n_draws], ll_draws[n_draws]
+    a.movz(9, 11, 0)
+    a.mul(10, 19, 9)  # 11*T
     a.add(10, 10, 20)
     a.add(10, 10, 20, lsl=1)  # + 3*n_draws
     a.lsl_imm(0, 10, 3)
@@ -389,7 +394,8 @@ def _emit_op_sv_omori(a: Arm64Asm) -> None:
     a.add(26, 25, 19, lsl=3)  # scratch (6*T)
     a.movz(9, 6, 0)
     a.mul(9, 9, 19)
-    a.add(27, 26, 9, lsl=3)   # out_base = h_mean[T], h_var[T], s2[nd], h0[nd], ll[nd]
+    a.add(27, 26, 9, lsl=3)
+    a.add(27, 27, 19, lsl=3)  # out_base = h_mean[T], h_var[T], s2[nd], h0[nd], ll[nd]
 
     # Read u[T]
     a.mov(0, 24)
@@ -407,6 +413,8 @@ def _emit_op_sv_omori(a: Arm64Asm) -> None:
     a.fadd_d(0, 0, 1)
     a.bl("fn_log")
     a.str_d_idx(0, 25, 28)
+    a.sub(10, 27, 19, lsl=3)
+    a.str_d_idx(0, 10, 28)
     a.add_imm(28, 28, 1)
     a.b(".osv_init_h")
 
@@ -423,7 +431,8 @@ def _emit_op_sv_omori(a: Arm64Asm) -> None:
     a.cmp(28, 23)
     a.b_cond("ge", ".osv_finalize")
 
-    a.mov(0, 24)
+    a.sub(0, 27, 19, lsl=3)  # cached log squared residuals
+    a.movz(7, 1, 0)
     a.mov(1, 25)
     a.mov(2, 19)
     a.mov(3, 22)
@@ -440,6 +449,7 @@ def _emit_op_sv_omori(a: Arm64Asm) -> None:
 
     # h_mean[t] += h[t], h_var[t] += h[t]^2, and compute exact Gaussian loglik
     a.add(10, 27, 19, lsl=3)  # h_var ptr
+    a.zero_v(20)              # compensated log likelihood
     a.ldr_d_lit(8, 0.0)       # loglik
     a.ldr_d_lit(9, -HALF_LOG_2PI)
     a.ldr_d_lit(10, -0.5)
@@ -464,9 +474,13 @@ def _emit_op_sv_omori(a: Arm64Asm) -> None:
     a.ldr_d_idx(1, 24, 11)    # u[t]
     a.fmul_d(1, 1, 1)
     a.fmul_d(0, 0, 1)         # u^2 * exp(-h)
-    a.fadd_d(0, 0, 11)        # h + u^2 * exp(-h)
-    a.fadd_d(8, 8, 9)         # + (-0.5*log(2pi))
-    a.fmadd_d(8, 0, 10, 8)    # + (-0.5)*(h + u^2*exp(-h))
+    a.fadd_d(0, 0, 11)  # h + u^2 * exp(-h)
+    a.fmadd_d(0, 0, 10, 9)
+    a.fsub_d(0, 0, 20)
+    a.fadd_d(1, 8, 0)
+    a.fsub_d(20, 1, 8)
+    a.fsub_d(20, 20, 0)
+    a.fmov_d(8, 1)
     a.add_imm(11, 11, 1)
     a.str_x(11, SP, 192)
     a.b(".osv_acc_t")
@@ -1862,7 +1876,67 @@ def _emit_op_tvpvar_fit(a: Arm64Asm) -> None:
     # === Gibbs Step 1: Assemble block-tridiagonal D[T*d^2], E[(T-1)*d^2], b[T*d] & sample theta_{1:T} ===
     a.ldr_x(23, 28, FS_TEFF)       # T
     a.ldr_x(22, 28, FS_EQ_D)       # d
-    a.mul(24, 22, 22)              # dd = d*d
+    a.mul(24, 22, 22)  # dd = d*d
+
+    # Specialize the rank-one measurement update. Only diagonal E is
+    # consumed by rw_factor. Cache inverse variances across all dates.
+    for d in _SMALL:
+        a.cmp_imm(22, d)
+        a.b_cond("ne", f".asm_skip_{d}")
+        a.ldr_x(0, 28, FS_WS_X)
+        a.ldr_x(1, 28, FS_WS_Y)
+        a.ldr_x(2, 28, FS_WS_D)
+        a.ldr_x(3, 28, FS_WS_E)
+        a.ldr_x(4, 28, FS_WS_B)
+        a.ldr_x(5, 28, FS_WS_H)
+        a.ldr_x(6, 28, FS_WS_Q)
+        a.ldr_x(7, 28, FS_WS_THETA0)
+        a.ldr_d_lit(0, 1.0)
+        for j in range(d):
+            a.ldr_d(1, 6, j * 8)
+            a.fdiv_d(16 + j, 0, 1)
+            a.fneg_d(22 + j, 16 + j)
+        a.movz(25, 0, 0)
+        a.sub_imm(26, 23, 1)
+        a.label(f".asm_fast_{d}")
+        a.ldr_d_idx(0, 5, 25)
+        a.fneg_d(0, 0)
+        a.bl("fn_exp")
+        a.ldr_d_idx(1, 1, 25)
+        a.fmul_d(1, 1, 0)
+        a.cmp(25, 26)
+        for i in range(d):
+            a.ldr_d(2, 0, i * 8)
+            a.fmul_d(3, 0, 2)
+            a.fmul_d(4, 1, 2)
+            a.str_d(4, 4, i * 8)
+            for j in range(i):
+                a.ldr_d(4, 0, j * 8)
+                a.fmul_d(4, 3, 4)
+                a.str_d(4, 2, (i * d + j) * 8)
+            a.fmul_d(3, 3, 2)
+            a.fadd_d(4, 16 + i, 16 + i)
+            a.fcsel_d(4, 16 + i, 4, "eq")
+            a.fadd_d(3, 3, 4)
+            a.str_d(3, 2, (i * d + i) * 8)
+        a.b_cond("eq", f".asm_end_{d}")
+        for j in range(d):
+            a.str_d(22 + j, 3, (j * d + j) * 8)
+        a.add_imm(0, 0, 8 * d)
+        a.add_imm(2, 2, 8 * d * d)
+        a.add_imm(3, 3, 8 * d * d)
+        a.add_imm(4, 4, 8 * d)
+        a.add_imm(25, 25, 1)
+        a.b(f".asm_fast_{d}")
+        a.label(f".asm_end_{d}")
+        a.ldr_x(4, 28, FS_WS_B)
+        for j in range(d):
+            a.ldr_d(0, 7, j * 8)
+            a.ldr_d(1, 4, j * 8)
+            a.fmadd_d(1, 16 + j, 0, 1)
+            a.str_d(1, 4, j * 8)
+        a.b(".fit_band_sample")
+        a.label(f".asm_skip_{d}")
 
     # Zero D, E, b
     a.ldr_x(0, 28, FS_WS_D)
@@ -1970,7 +2044,7 @@ def _emit_op_tvpvar_fit(a: Arm64Asm) -> None:
     a.mov(4, 23)
     a.mov(5, 22)
     a.ldr_x(6, 28, FS_WS_TMPDD)
-    a.bl("band_precision_factor")
+    a.bl("rw_factor")
 
     a.ldr_x(0, 28, FS_WS_LDIAG)
     a.ldr_x(1, 28, FS_WS_LSUB)
@@ -2023,6 +2097,7 @@ def _emit_op_tvpvar_fit(a: Arm64Asm) -> None:
     a.ldr_x(3, 28, FS_SVMIX)
     a.add_imm(4, 28, FS_RNG)
     a.add_imm(5, 28, FS_SV_STATE)
+    a.movz(7, 0, 0)  # residuals change in each Gibbs sweep
     a.ldr_x(6, 28, FS_WS_SVSCR)
     a.bl("sv_omori_step")
 

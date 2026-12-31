@@ -613,11 +613,14 @@ static void op_sv_omori(void) {
         sv_omori_step(u, h, T, mix_type, &rng, &h0, &s2, mu_h0, V_h0, a_eta, b_eta, offset, scr);
         if (it >= burn) {
             size_t s = it - burn;
-            double ll = 0.0;
+            double ll = 0.0, correction = 0.0;
             for (size_t t = 0; t < T; ++t) {
                 h_mean[t] += h[t];
                 h_var[t] += h[t] * h[t];
-                ll += -HALF_LOG_2PI - 0.5 * (h[t] + u[t] * u[t] * exp(-h[t]));
+                double term = -HALF_LOG_2PI - 0.5 * (h[t] + u[t] * u[t] * exp(-h[t])) - correction;
+                double next = ll + term;
+                correction = (next - ll) - term;
+                ll = next;
             }
             s2_draws[s] = s2;
             h0_draws[s] = h0;

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from .data import load_panel
 from .diagnostics import (
+    chain_diagnostics,
     chan_eisenstat_marginal_likelihood,
     companion_spectral_radius,
     compute_dic_waic,
@@ -10,6 +12,7 @@ from .diagnostics import (
     exact_kalman_log_marginal_likelihood,
     exact_precision_log_marginal_likelihood,
     integrated_sv_loglik,
+    regression_diagnostic,
     summarize_irfs,
 )
 from .kernel_emitter import build_macho_binary
@@ -47,6 +50,7 @@ __all__ = [
     "band_precision_sample_scipy",
     "build_macho_binary",
     "build_var_design",
+    "chain_diagnostics",
     "chan_eisenstat_marginal_likelihood",
     "companion_spectral_radius",
     "compare_models",
@@ -57,6 +61,8 @@ __all__ = [
     "exact_precision_log_marginal_likelihood",
     "inspect_macho",
     "integrated_sv_loglik",
+    "load_panel",
+    "regression_diagnostic",
     "run_band_precision_native",
     "run_sv_omori_native",
     "run_tvpvar_fit_native",

@@ -32,7 +32,7 @@ def _build_block_tridiag(T: int, d: int, seed: int = 17) -> tuple[np.ndarray, np
 def test_band_precision_exact_dense_match_and_moments() -> None:
     T, d = 12, 5
     D, E, b, K = _build_block_tridiag(T, d, seed=101)
-    _, exact_logdet = np.linalg.slogdet(K)
+    exact_logdet = np.log(np.linalg.eigvalsh(K)).sum()
     exact_mean = np.linalg.solve(K, b.ravel()).reshape(T, d)
     exact_cov = np.linalg.inv(K)
 
@@ -56,7 +56,7 @@ def test_band_precision_odd_and_even_dimensions() -> None:
     """Verify NEON 2-wide loops + scalar tail across odd and even state dimensions d=1..9."""
     for d in (1, 2, 3, 4, 7, 8, 9):
         D, E, b, K = _build_block_tridiag(T=8, d=d, seed=30 + d)
-        _, exact_logdet = np.linalg.slogdet(K)
+        exact_logdet = np.log(np.linalg.eigvalsh(K)).sum()
         exact_mean = np.linalg.solve(K, b.ravel()).reshape(8, d)
         ld_py, mean_py, samp_py = band_precision_sample_scipy(D, E, b, n_samples=5, seed=9)
         assert abs(ld_py - exact_logdet) < 1e-11
