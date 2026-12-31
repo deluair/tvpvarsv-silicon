@@ -1,0 +1,28 @@
+# Runner & agent artifacts (never commit)
+.status
+.prompt.txt
+.runner.sh
+.run.log
+.events.jsonl
+.last.md
+*.DONE
+
+# Build & Python caches
+build/
+dist/
+target/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# Compiled binaries & scratch
+benchmarks/reference_c
+*.o
+*.dylib
+*.so
+.DS_Store

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tvpvarsv-silicon"
+version = "0.1.0"
+description = "Apple Silicon ARM64+NEON Mach-O TVP-VAR-SV engine with Chan-Eisenstat band-Cholesky precision sampling, Omori 10-component SV, and Horseshoe/Triple-Gamma/SSVS shrinkage"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [{name = "Md Deluair Hossen"}]
+dependencies = [
+    "numpy>=1.24",
+    "scipy>=1.11",
+]
+
+[project.scripts]
+tvpvarsv = "tvpvarsv_silicon.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["tvpvarsv_silicon*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["tvpvarsv_silicon"]
+

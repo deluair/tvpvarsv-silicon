@@ -1,0 +1,274 @@
+{
+  "generated_at_utc": "2026-12-31T02:22:02+00:00",
+  "host": {
+    "cpu": "Apple M4",
+    "arch": "arm64",
+    "os": "macOS 26.7.5",
+    "kernel": "25.6.0",
+    "python": "3.11.15",
+    "numpy": "2.4.2",
+    "scipy": "1.17.1",
+    "clang": "Apple clang version 21.0.0 (clang-2100.3.34.2)"
+  },
+  "macho_binary": {
+    "path": "/private/tmp/swarm-wt/fleet-wave14/tvpvarsv-silicon/build/tvpvarsv-silicon-arm64",
+    "size_bytes": 51104,
+    "arch_arm64": true,
+    "codesign_valid": true,
+    "dylibs": [
+      "/usr/lib/libSystem.B.dylib"
+    ],
+    "neon_instructions": {
+      "fmla.2d": 21,
+      "fmls.2d": 3,
+      "fadd.2d": 7,
+      "fmul.2d": 1,
+      "ld1": 53,
+      "st1": 10,
+      "dup.2d": 6,
+      "faddp": 7
+    },
+    "illegal_instruction_count": 0
+  },
+  "runs_per_benchmark": 7,
+  "benchmarks": [
+    {
+      "name": "band_precision_sampler",
+      "description": "O(T d^3) Chan-Eisenstat band-Cholesky precision sampler (T=200, d=10, 500 draws)",
+      "arm64_neon_ms": 27.592,
+      "clang_o3_ms": 20.249,
+      "scipy_ms": 1303.034,
+      "speedup_vs_scipy": 47.23,
+      "speedup_vs_clang_o3": 0.73,
+      "arm64_runs_ms": [
+        28.023,
+        27.877,
+        27.592,
+        27.595,
+        27.496,
+        27.343,
+        27.166
+      ],
+      "clang_runs_ms": [
+        20.677,
+        20.458,
+        20.262,
+        20.249,
+        20.103,
+        20.171,
+        20.126
+      ],
+      "scipy_runs_ms": [
+        1303.034,
+        1299.159,
+        1305.277,
+        1307.933,
+        1295.724,
+        1300.802,
+        1304.316
+      ],
+      "max_abs_diff_arm_vs_clang": 3.3584246494910985e-14,
+      "max_abs_diff_arm_vs_scipy": 1.2101430968414206e-14,
+      "checksum_arm64": "a040bbd6cbafed17",
+      "checksum_clang": "a040bbd6cbafed17",
+      "checksum_scipy": "a040bbd6cbafed17"
+    },
+    {
+      "name": "sv_omori10_smoother",
+      "description": "O(T) Omori 10-component auxiliary-mixture SV smoother (T=300, 500 draws + 200 burn)",
+      "arm64_neon_ms": 20.313,
+      "clang_o3_ms": 16.889,
+      "scipy_ms": 871.598,
+      "speedup_vs_scipy": 42.91,
+      "speedup_vs_clang_o3": 0.83,
+      "arm64_runs_ms": [
+        20.521,
+        20.313,
+        20.359,
+        20.351,
+        20.308,
+        20.232,
+        20.155
+      ],
+      "clang_runs_ms": [
+        16.948,
+        16.833,
+        16.895,
+        16.825,
+        16.811,
+        16.909,
+        16.889
+      ],
+      "scipy_runs_ms": [
+        871.101,
+        871.598,
+        873.933,
+        877.938,
+        874.789,
+        868.902,
+        871.066
+      ],
+      "max_abs_diff_arm_vs_clang": 1.9895196601282805e-12,
+      "max_abs_diff_arm_vs_scipy": 1.7053025658242404e-12,
+      "checksum_arm64": "7c70253c3700a258",
+      "checksum_clang": "7c70253c3700a258",
+      "checksum_scipy": "7c70253c3700a258"
+    },
+    {
+      "name": "tvpvarsv_horseshoe",
+      "description": "Full TVP-VAR(2)-SV Gibbs + ASIS (horseshoe) + Omori10 + IRFs (T=100, M=3, 60 draws + 40 burn)",
+      "arm64_neon_ms": 43.766,
+      "clang_o3_ms": 21.942,
+      "scipy_ms": 1982.366,
+      "speedup_vs_scipy": 45.3,
+      "speedup_vs_clang_o3": 0.5,
+      "arm64_runs_ms": [
+        43.935,
+        43.766,
+        43.765,
+        43.739,
+        43.855,
+        43.744,
+        43.838
+      ],
+      "clang_runs_ms": [
+        21.847,
+        21.995,
+        21.675,
+        21.868,
+        21.961,
+        21.942,
+        21.961
+      ],
+      "scipy_runs_ms": [
+        1987.01,
+        1979.292,
+        1981.123,
+        1982.366,
+        1976.504,
+        1985.096,
+        1983.276
+      ],
+      "max_abs_diff_arm_vs_clang": 6.154007792247285e-08,
+      "max_abs_diff_arm_vs_scipy": 6.700855692542973e-08,
+      "checksum_arm64": "28323d7b71e92e9b",
+      "checksum_clang": "63233f03cb93f9f1",
+      "checksum_scipy": "02feb150924a615b"
+    },
+    {
+      "name": "tvpvarsv_triple_gamma",
+      "description": "Full TVP-VAR(2)-SV Gibbs + ASIS (triple_gamma) + Omori10 + IRFs (T=100, M=3, 60 draws + 40 burn)",
+      "arm64_neon_ms": 44.154,
+      "clang_o3_ms": 22.273,
+      "scipy_ms": 1983.543,
+      "speedup_vs_scipy": 44.92,
+      "speedup_vs_clang_o3": 0.5,
+      "arm64_runs_ms": [
+        44.361,
+        44.206,
+        44.178,
+        44.093,
+        44.154,
+        44.006,
+        44.017
+      ],
+      "clang_runs_ms": [
+        22.304,
+        22.027,
+        22.273,
+        22.189,
+        22.362,
+        22.0,
+        22.348
+      ],
+      "scipy_runs_ms": [
+        2018.367,
+        1983.543,
+        1979.19,
+        1986.486,
+        1977.427,
+        1986.972,
+        1983.412
+      ],
+      "max_abs_diff_arm_vs_clang": 0.0008152276641339995,
+      "max_abs_diff_arm_vs_scipy": 0.00020659762049035635,
+      "checksum_arm64": "ff120cf8b6e7a206",
+      "checksum_clang": "dfa718d7ec9a9cbd",
+      "checksum_scipy": "0162b9616a553723"
+    },
+    {
+      "name": "tvpvarsv_ssvs",
+      "description": "Full TVP-VAR(2)-SV Gibbs + ASIS (ssvs) + Omori10 + IRFs (T=100, M=3, 60 draws + 40 burn)",
+      "arm64_neon_ms": 43.765,
+      "clang_o3_ms": 21.921,
+      "scipy_ms": 1966.666,
+      "speedup_vs_scipy": 44.94,
+      "speedup_vs_clang_o3": 0.5,
+      "arm64_runs_ms": [
+        43.83,
+        43.765,
+        43.937,
+        43.811,
+        43.736,
+        43.609,
+        43.599
+      ],
+      "clang_runs_ms": [
+        22.163,
+        21.908,
+        21.937,
+        21.914,
+        22.029,
+        21.838,
+        21.921
+      ],
+      "scipy_runs_ms": [
+        1970.599,
+        1968.202,
+        1966.666,
+        1966.043,
+        1964.38,
+        1964.386,
+        1967.898
+      ],
+      "max_abs_diff_arm_vs_clang": 1.9651906768558547e-09,
+      "max_abs_diff_arm_vs_scipy": 7.990479389263783e-10,
+      "checksum_arm64": "8e243ae19b4569ab",
+      "checksum_clang": "dbd38aad88fd3c83",
+      "checksum_scipy": "62cc698072fbc7ee"
+    },
+    {
+      "name": "central_bank_tvpvarsv_horseshoe_1500",
+      "description": "Central-bank scale TVP-VAR(2)-SV Horseshoe+ASIS+Omori10+IRFs (T=240, M=3, 1500 total sweeps)",
+      "arm64_neon_ms": 1465.587,
+      "clang_o3_ms": 697.454,
+      "scipy_ms": null,
+      "speedup_vs_scipy": null,
+      "speedup_vs_clang_o3": 0.48,
+      "arm64_runs_ms": [
+        1466.148,
+        1465.645,
+        1464.557,
+        1465.388,
+        1464.657,
+        1466.91,
+        1465.587
+      ],
+      "clang_runs_ms": [
+        697.454,
+        697.768,
+        699.778,
+        696.716,
+        704.531,
+        695.994,
+        695.746
+      ],
+      "scipy_runs_ms": null,
+      "max_abs_diff_arm_vs_clang": 6.335187094919092e-07,
+      "max_abs_diff_arm_vs_scipy": null,
+      "checksum_arm64": "ae9df6a965a7a78b",
+      "checksum_clang": "5c88f8d7745e4bcd",
+      "checksum_scipy": null
+    }
+  ]
+}
